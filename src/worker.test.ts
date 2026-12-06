@@ -1,0 +1,215 @@
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { createWorker } from './worker'
+import { fixture } from './fixtures'
+import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
+import type { cli } from './cli'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { DAY, IDLE, counts, visibleRows,type Snapshot } from './protocol'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+async function readySnapshot(get:()=>Promise<Snapshot>){
+  for(let i=0;i<50;i++){const s=await get();if(s.updatedAt!==null)return s;await new Promise<void>(r=>setImmediate(r))}
+  throw new Error('缓存恢复没有发布快照')
+}
+
+test('按真实活动、进度和 24 小时完成时间分类，不凭空推断档位',()=>{
+  const now=Date.now(), base={...fixture.rows[2],progressAt:now-IDLE-1,activityAt:now-IDLE-1,at:now-IDLE-1}
+  const rows=visibleRows([{...base,id:'old'},{...base,id:'unknown',activityAt:undefined},{...base,id:'moved',activityAt:now},{...base,id:'recent',status:'done',completedAt:now-DAY+1},{...base,id:'expired',status:'done',completedAt:now-DAY-1}],now)
+  assert.deepEqual(rows.map(r=>r.id),['old','moved','unknown','recent'])
+  assert.deepEqual(counts(rows),{working:2,stuck:1})
+  const row=mergeRow({id:'b',name:'Bot'},{id:'w',dispatchId:'d',title:'Test',agent:'codex',state:'working',startedAt:now})
+  assert.equal(row.model,'');assert.equal(row.effort,'');assert.equal(row.speed,'')
+})
+test('完成任务按结算时间而非启动时间保留，使用实际启动档位和事项报告',()=>{
+  const now=Date.now()
+  const report={subject:'完成验收',body:'报告正文'}
+  const row=mergeRow({id:'bot',name:'Bot'}, {id:'w',dispatchId:'d',title:'验证',agent:'codex',state:'completed',startedAt:now-3*DAY}, {number:18,title:'验收事项',chat:{id:'chat',title:'聊天'},links:[]}, {kind:'dispatch',ref:'d',settledAt:now-60000,report}, undefined, {worker:{startOptions:{launch:{effective:{model:'gpt-6.2-sol',effort:'high'}}}}}, {id:'workspace',name:'worktree',branch:'feature/test'})
+  assert.equal(visibleRows([row],now).length,1)
+  assert.equal(row.model,'gpt-6.2-sol');assert.equal(row.effort,'high');assert.equal(row.speed,'')
+  assert.equal(row.chat,'Bot · 聊天');assert.equal(row.branch,'feature/test');assert.deepEqual(row.report,report)
+})
+test('Orca 派活最新备注只在进行中输出，完成或无备注时不输出',()=>{
+  const now=Date.now(),bot={id:'b',name:'Bot'},work={id:'w',dispatchId:'d',title:'测试',agent:'codex',state:'working',startedAt:now-1000,progressNote:' 最新进度 '}
+  const row=mergeRow(bot,work)
+  assert.equal(row.progress,'最新进度')
+  assert.equal(mergeRow(bot,{...work,progressNote:'  '}).progress,undefined)
+  assert.equal(mergeRow(bot,{...work,state:'completed'}).progress,undefined)
+  const waiting=mergeRow(bot,work,undefined,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'done'})
+  assert.equal(waiting.progress,'最新进度');assert.equal(waiting.note,'')
+})
+test('实际 CLI worktreeId 与 host identity 不同，统一到可导航的 host ID',()=>{
+  const work={id:'identity:wt2:local:uuid',name:'main',branch:'main',projectId:'repo',path:'C:/work/crew-board'}
+  const find=workspaceIndex([work])
+  assert.deepEqual(find('repo::c:\\work\\crew-board'),work)
+  assert.deepEqual(find(work.id),work)
+})
+test('只计派活进行中，等协调者仍未结算，完成不计',()=>{
+  const now=Date.now(),bot={id:'b',name:'Bot'},item={number:1,title:'确认需求',status:'needs_you',chat:{id:'ch',title:'Home'},links:[],question:'请确认',updatedAt:now}
+  const work={id:'1',dispatchId:'d',title:'New messages',agent:'codex',state:'working',startedAt:now,source:{title:'Home'}}
+  const waiting=mergeRow(bot,work,item,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'blocked',title:'真实任务'})
+  const coord=mergeRow(bot,work,item,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'done'})
+  const loose=mergeRow(bot,work)
+  assert.equal(waiting.title,'真实任务');assert.equal(loose.chatId,waiting.chatId)
+  assert.equal(coord.status,'waiting-coordinator');assert.deepEqual(counts([waiting,coord,{...waiting,status:'done'}]),{working:0,stuck:0});assert.deepEqual(counts([loose,waiting]),{working:1,stuck:0})
+})
+test('追加 dispatch 追溯同一会话首发 effective，不继承其他会话',async()=>{
+  const original:Detail={terminalResource:{endpointIncarnation:'structured:s'},worker:{startOptions:{launch:{effective:{model:'gpt-6.2-sol',effort:'high',speed:'fast'}}}}}
+  const current:Detail={dispatch:{followUpOf:'first'},terminalResource:{endpointIncarnation:'structured:s'},worker:{startOptions:{launch:{effective:{model:null,effort:null}}}}}
+  assert.deepEqual(await inheritedLaunch(current,async()=>original),{model:'gpt-6.2-sol',effort:'high',speed:'fast'})
+  assert.equal((await inheritedLaunch({...current,terminalResource:{endpointIncarnation:'structured:other'}},async()=>original))?.effort,null)
+})
+test('会话陈旧时，真实工具执行中和活动未知均不判卡；结束工具且无进度才判红',()=>{
+  const now=Date.now(),old=now-IDLE-1,agent={orcaSessionId:'s',state:'working',updatedAt:old}
+  const base={...fixture.rows[2],progressAt:old,at:old}
+  const settled={state:'working',entries:[{kind:'tool',state:'completed'}]}
+  const running={state:'working',entries:[{kind:'tool',state:'running'}]}
+  assert.equal(visibleRows([{...base,activityAt:activityEvidence(agent,old,now,settled)}],now)[0].status,'stuck')
+  assert.equal(visibleRows([{...base,activityAt:activityEvidence(agent,old,now,running)}],now)[0].status,'working')
+  assert.equal(activityEvidence(agent,old,now),undefined)
+  assert.equal(activityEvidence({...agent,updatedAt:undefined},old,now,settled),undefined)
+  assert.equal(activityEvidence(agent,now,now),old)
+})
+test('正式安装的 publisher key 自动识别，不写死 local',()=>{
+  assert.equal(resolvePluginKey([{pluginKey:'publisher.crew-board',status:'running',panels:[{id:'crew-board'}]}]),'publisher.crew-board')
+})
+test('稳定轮询每个 bot 两次 CLI 加 agent 一次，失败只影响对应 bot，结束状态补读详情',async()=>{
+  let now=Date.now(),state='working',failed=false,botCount=1
+  const calls:string[][]=[]
+  const read=(async(...args:string[])=>{
+    calls.push(args)
+    if(args.join(' ')==='bot list')return {bots:Array.from({length:botCount},(_,i)=>({id:`b${i}`,name:`Bot${i}`})),unreachable:[]}
+    if(args.join(' ')==='agent list')return {agents:[{orcaSessionId:'s',kind:'chat',state:'working',updatedAt:now,worktreeId:'repo::C:/test',title:'实际标题'}],truncated:false}
+    if(args[0]==='bot'&&args[1]==='work'){if(args.includes('b1')&&failed)throw new Error('offline');return {items:[{id:'d',dispatchId:`d-${args[4]}`,title:'New messages',agent:'codex',state,startedAt:now-1000,source:{title:'Home'}}]}}
+    if(args[0]==='bot'&&args[1]==='item')return {items:[{number:1,title:'验收',status:'needs_you',chat:{id:'c',title:'Home'},links:[],question:'是否验收？'}]}
+    if(args[0]==='orchestration')return {dispatch:{completedAt:state==='failed'?new Date(now).toISOString():null},projection:{workspace:{id:'repo::C:/test'},provider:{model:'gpt'}},terminalResource:{endpointIncarnation:'structured:s'}}
+    throw new Error(args.join(' '))
+  }) as typeof cli
+  const values=new Map<string,any>();const orca={storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[{id:'identity:wt2:local:x',name:'main',branch:'main',projectId:'repo',path:'C:/test'}]})}} as unknown as OrcaWorkerApi
+  const source=createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]})
+  const first=await source.load(orca);assert.equal(first.rows.length,1);assert.equal(first.rows.find(r=>r.status==='working')?.title,'实际标题')
+  calls.length=0;const reopened=createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]});let coreBefore=false
+  await reopened.load(orca,async data=>{coreBefore=true;assert.equal(data.rows.length,1);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)})
+  assert.equal(coreBefore,true);assert.equal(calls.length,3)
+  calls.length=0;now+=30000;await source.load(orca);assert.equal(calls.length,3);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)
+  calls.length=0;state='failed';now+=30000;const completed=await source.load(orca);assert.equal(calls.filter(a=>a.includes('worker-show')).length,1);assert.equal(completed.rows.find(r=>r.status==='done')?.completedAt,now)
+  botCount=2;failed=true;now+=11*60000;const partial=await source.load(orca);assert.equal(partial.rows.length,1);assert.ok(partial.warnings.some(w=>w.includes('Bot1')))
+})
+test('事件即时变黄并更新状态栏，跳转不发送消息',async()=>{
+  const rows=[{...fixture.rows[2],terminalId:'t1',sessionId:'s1',report:undefined}]
+  let opened='',release:()=>void=()=>{};const blocked=new Promise<void>(r=>{release=r})
+  const main=createWorker({load:async()=>{await blocked;return {rows,warnings:[],observedAt:Date.now()}},open:async(_orca,row)=>{opened=row.id;return 'terminal'},openPanel:async()=>{opened='panel'}})
+  const host=mockHost({results:{'statusBar.update':{ok:true}},storage:{'board.snapshot.v1':JSON.parse(JSON.stringify({rows,updatedAt:Date.now()}))}})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  const initial=await readySnapshot(()=>worker.request('board.get'))
+  assert.equal(initial.rows[0].status,'working')
+  assert.equal('report' in initial.rows[0],false)
+  await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
+  assert.equal((await worker.request('board.get')).rows[0].status,'waiting-person')
+  assert.ok(host.callsOf('statusBar.update').some(c=>JSON.stringify(c).includes('1 在干 · 0 卡住')&&JSON.stringify(c).includes('accent')))
+  assert.ok(host.callsOf('statusBar.update').every(c=>JSON.stringify(c).includes('accent')))
+  await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'done',receivedAt:Date.now()})
+  const coord=(await worker.request('board.get')).rows[0];assert.equal(coord.status,'waiting-coordinator');assert.equal(counts([coord]).working,0)
+  await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'working',receivedAt:Date.now()-IDLE-1})
+  const active=(await worker.request('board.get')).rows[0];assert.equal(active.status,'working');assert.equal(active.activityAt,undefined)
+  await worker.request('board.open',{id:'work'});assert.equal(opened,'work')
+  await worker.command('board.open');assert.equal(opened,'panel')
+  assert.deepEqual(worker.refusals,[]);assert.equal(host.callsOf('notifications.show').length,0)
+  release();await worker.deactivate()
+})
+test('打开面板不等待后台慢刷新，缓存立即可读',async()=>{
+  let release:()=>void=()=>{};const blocked=new Promise<void>(r=>{release=r})
+  const source={load:async()=>{await blocked;return {rows:[fixture.rows[2]],warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
+  const main=createWorker(source),host=mockHost({results:{'statusBar.update':{ok:true}},storage:{'board.snapshot.v1':JSON.parse(JSON.stringify({rows:[fixture.rows[2]],updatedAt:Date.now()}))}})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{
+    const request=worker.request('board.get');const returned=await Promise.race([request.then(()=>true),new Promise<boolean>(r=>setTimeout(()=>r(false),80))]);assert.equal(returned,true,'board.get 不应等待完整数据刷新')
+    await request;const result=await readySnapshot(()=>worker.request('board.get'));assert.equal(result.rows[0].id,'work');assert.equal(result.fromCache,true)
+    release()
+  }finally{release();await worker.deactivate()}
+})
+test('首轮无缓存也先推 Orca 核心数据，不等本机补充',async()=>{
+  let release:()=>void=()=>{},coreReady:()=>void=()=>{}
+  const blocked=new Promise<void>(r=>{release=r}),coreDone=new Promise<void>(r=>{coreReady=r})
+  const source={load:async(_orca:OrcaWorkerApi,onCore?: (data:any)=>Promise<void>)=>{await onCore?.({rows:[fixture.rows[2]],warnings:[],observedAt:Date.now()});coreReady();await blocked;return {rows:fixture.rows,warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
+  const main=createWorker(source),host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{await worker.request('board.get');await coreDone;const partial=await worker.request('board.get');assert.equal(partial.rows.length,1);assert.equal(partial.enriching,true)}finally{release();await worker.deactivate()}
+})
+test('快照读取不等待尚未结束的 storage 恢复，也不触发 CLI 刷新',async()=>{
+  let unlock:(value:unknown)=>void=()=>{},loads=0;const storagePending=new Promise<unknown>(r=>{unlock=r})
+  const handlers=new Map<string,()=>unknown>(),source={load:async()=>{loads++;return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
+  const fake={storage:{get:()=>storagePending,set:async()=>{}},panels:{handle:(name:string,fn:()=>unknown)=>handlers.set(name,fn),post:()=>{}},host:{call:async()=>({ok:true})},commands:{register:()=>{}},events:{on:()=>{}}} as unknown as OrcaWorkerApi
+  const main=createWorker(source);main.activate(fake)
+  try{const result=handlers.get('board.get')!();assert.equal(typeof (result as {then?:unknown}).then,'undefined');assert.equal((result as {updatedAt:null}).updatedAt,null);assert.equal(loads,0)}finally{main.deactivate();unlock(null)}
+})
+test('正常已有快照时，后台核心阶段不替换面板，完整刷新完成才更新',async()=>{
+  let release:()=>void=()=>{},coreReady:()=>void=()=>{};const blocked=new Promise<void>(r=>{release=r}),coreDone=new Promise<void>(r=>{coreReady=r})
+  const old={...fixture.rows[2],title:'上一次快照'},next={...old,title:'完整新快照'}
+  const source={load:async(_orca:OrcaWorkerApi,onCore?: (data:any)=>Promise<void>)=>{await onCore?.({rows:[{...next,title:'中间数据'}],warnings:[],observedAt:Date.now()});coreReady();await blocked;return {rows:[next],warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
+  const main=createWorker(source),host=mockHost({results:{'statusBar.update':{ok:true}},storage:{'board.snapshot.v1':JSON.parse(JSON.stringify({rows:[old],updatedAt:Date.now()}))}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{await readySnapshot(()=>worker.request('board.get'));await coreDone;assert.equal((await worker.request('board.get')).rows[0].title,'上一次快照');release();for(let i=0;i<50;i++){const s=await worker.request('board.get');if(s.rows[0]?.title==='完整新快照')return;await new Promise<void>(r=>setImmediate(r))}assert.fail('完整刷新未推送')}finally{release();await worker.deactivate()}
+})
+
+test('多久没动：在干取进度与活动较晚者，等待取进入等待的时刻',()=>{
+  const now=Date.now(),bot={id:'b',name:'Bot'},work={id:'w',dispatchId:'d',title:'测试',agent:'codex',state:'working',startedAt:now-3600000,progressUpdatedAt:now-1200000}
+  assert.equal(mergeRow(bot,work,undefined,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'working',updatedAt:now-600000}).since,now-600000)
+  assert.equal(mergeRow(bot,work,undefined,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'done',updatedAt:now-7200000}).since,now-7200000)
+  assert.equal(mergeRow(bot,{...work,state:'completed'}).since,undefined)
+})
+function readerOf(state:{now:number;works:any[];inbox?:any;calls:string[][]}){
+  return (async(...args:string[])=>{
+    state.calls.push(args)
+    if(args.join(' ')==='bot list')return {bots:[{id:'b',name:'Bot'}],unreachable:[]}
+    if(args.join(' ')==='agent list')return {agents:[],truncated:false}
+    if(args[1]==='work')return {items:state.works}
+    if(args[1]==='item')return {items:[]}
+    if(args[1]==='inbox')return state.inbox??{messages:[]}
+    if(args[1]==='worker-show')return {dispatch:{completedAt:new Date(state.now-120000).toISOString()}}
+    throw new Error(args.join(' '))
+  }) as typeof cli
+}
+const fakeOrca=()=>{const values=new Map<string,any>();return {storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[]})}} as unknown as OrcaWorkerApi}
+test('已结算 dispatch 只读一次收件箱取 worker_done 的 reportPath，文件存在才给，之后不再查',async()=>{
+  const now=Date.now(),report=join(process.cwd(),'README.md')
+  const state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'评审',agent:'claude',state:'completed',startedAt:now-600000},{id:'w2',dispatchId:'ctx_b',title:'旧',agent:'codex',state:'completed',startedAt:now-600000}],
+    inbox:{messages:[{type:'worker_done',payload:JSON.stringify({dispatchId:'ctx_a',reportPath:report})},{type:'worker_done',payload:JSON.stringify({dispatchId:'ctx_b',reportPath:'C:/不存在/report.md'})},{type:'status',payload:'{}'}]}}
+  const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows})
+  const rows=(await source.load(fakeOrca())).rows
+  assert.equal(rows.find(r=>r.id==='ctx_a')?.reportPath,report);assert.equal(rows.find(r=>r.id==='ctx_b')?.reportPath,undefined)
+  state.calls.length=0;await source.load(fakeOrca());assert.equal(state.calls.filter(a=>a[1]==='inbox').length,0)
+})
+test('完成超过 100 条但都在 24 小时外时不提示截断',async()=>{
+  const now=Date.now(),old=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'旧',agent:'codex',state:'completed',startedAt:now-3*DAY-i}))
+  const state={now:now-2*DAY,calls:[] as string[][],works:old}
+  const result=await createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
+  assert.deepEqual(result.warnings,[])
+  const recent=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'新',agent:'codex',state:'completed',startedAt:now-60000-i}))
+  const warned=await createSource(readerOf({now,calls:[],works:recent}),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
+  assert.ok(warned.warnings.some(w=>w.includes('最多检查')))
+})
+test('core=false 只重读本机会话，不跑 Orca CLI',async()=>{
+  const now=Date.now(),state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'在干',agent:'codex',state:'working',startedAt:now-1000}]}
+  let localLoads=0;const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>{localLoads++;return rows.map(r=>({...r,tokens:localLoads}))}})
+  const orca=fakeOrca();await source.load(orca);state.calls.length=0
+  const local=await source.load(orca,undefined,{core:false})
+  assert.equal(state.calls.length,0);assert.equal(local.rows[0].tokens,2);assert.equal(local.rows[0].id,'ctx_a')
+})
+test('数据文件变了约一秒内跑 Orca 读取；没变化只读本机；内容不变不推送不写缓存；报告正文按需取',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'board-wal-')),file=join(dir,'orchestration.db-wal');await writeFile(file,'a')
+  const loads:boolean[]=[];let title='第一版'
+  const source={load:async(_o:OrcaWorkerApi,_c:unknown,opt?:{core?:boolean})=>{loads.push(opt?.core!==false);return {rows:[{...fixture.rows[4],title,report:{subject:'交付',body:'很长的正文'}}],warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
+  const main=createWorker(source,{files:[file],watchMs:20,debounceMs:30,localMs:150,fallbackMs:60000,saveMs:0}),host=mockHost({results:{'statusBar.update':{ok:true}}})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  const wait=async(ok:()=>boolean|Promise<boolean>,ms=2000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await ok())return;await new Promise(r=>setTimeout(r,10))}assert.fail('超时')}
+  try{
+    await wait(async()=>(await worker.request('board.get')).updatedAt!==null)
+    const snap=await worker.request('board.get');assert.equal(snap.rows[0].report?.body,undefined);assert.equal(snap.rows[0].report?.subject,'交付')
+    assert.deepEqual(await worker.request('board.report',{id:snap.rows[0].id}),{subject:'交付',body:'很长的正文'})
+    await wait(()=>loads.length>=3,3000);assert.deepEqual(loads.slice(0,3),[true,false,false])
+    // 内容没变的两轮本机刷新：不再推送面板。
+    assert.equal(worker.posts.filter(p=>p.event==='board.changed').length,1)
+    loads.length=0;const at=Date.now();await writeFile(file,'ab');await wait(()=>loads.includes(true),1000);assert.ok(Date.now()-at<1000)
+    title='第二版';await writeFile(file,'abc');await wait(async()=>(await worker.request('board.get')).rows[0].title==='第二版',1000)
+    assert.equal(worker.posts.filter(p=>p.event==='board.changed').length,2)
+  }finally{await worker.deactivate();await rm(dir,{recursive:true,force:true})}
+})

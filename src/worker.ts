@@ -1,0 +1,108 @@
+import type { OrcaWorkerApi } from 'orca/worker'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createSource, type Source } from './data'
+import { EMPTY, counts, activeStatus, visibleRows, publicRows, type BoardRow, type Snapshot, type Status } from './protocol'
+import { language, t, setLanguage } from './i18n'
+import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
+
+// Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们的 -wal 当「该刷新了」的提示，不读内容。
+export const orcaDataFiles=(dir=join(process.env.APPDATA??'','orca'))=>['orchestration.db-wal','bot-work.sqlite-wal','bot-items.sqlite-wal'].map(f=>join(dir,f))
+const fileSignature=async(files:string[])=>(await Promise.all(files.map(f=>stat(f).then(s=>`${s.mtimeMs}/${s.size}`,()=>'')))).join('|')
+export type WorkerOptions={files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number}
+
+export function createWorker(source:Source,options:WorkerOptions={}){
+  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000}=options
+  const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
+  const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
+  return {
+    activate(orca:OrcaWorkerApi){
+      stopped=false
+      let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
+      let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:Promise<void>|undefined,again:boolean|undefined,lastCoreAt=0
+      let saved={structure:'',full:'',at:0}
+      // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
+      const overrides=new Map<string,{status:Status;at:number}>()
+      const structureOf=(rows:BoardRow[])=>JSON.stringify(rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title]))
+      const restored=(async()=>{
+        const cached=await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
+        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}
+      })()
+      void source.prepare?.(orca).catch(()=>{})
+      // 内容没变不推送、不改状态栏；面板里的时长由面板自己的分钟时钟重算。
+      const publish=async(error?:string)=>{
+        snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error }) as Snapshot
+        const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
+        const c=counts(snapshot.rows),partial=!!snapshot.warnings?.length,amount=(n:number)=>snapshot.updatedAt===null?'—':`${n}${error||partial?'*':''}`
+        const text=`${amount(c.working)} ${tr("在干")} · ${amount(c.stuck)} ${tr("卡住")}`,tooltip=(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew Board'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
+        const barSig=JSON.stringify({text,tooltip});if(barSig!==bar){await orca.host.call('statusBar.update',{id:'working',text,tone:'accent',tooltip});bar=barSig}
+      }
+      // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度等变化时最多每 saveMs 写一次。
+      const save=async()=>{
+        const full=JSON.stringify(snapshot.rows),structure=structureOf(snapshot.rows),now=Date.now()
+        if(full===saved.full||structure===saved.structure&&now-saved.at<saveMs)return
+        if(await cacheSet(orca.storage,SNAPSHOT_KEY,snapshot))saved={structure,full,at:now}
+      }
+      function setRows(rows:BoardRow[],observedAt:number){
+        for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)
+        raw=visibleRows(rows.map(r=>{const o=overrides.get(r.id);return o&&r.status!=='done'?{...r,status:o.status,at:o.at,since:o.at}:r}),observedAt)
+      }
+      const refresh=(core:boolean):Promise<void>=>{
+        if(pending){again=core||!!again;return pending}
+        return pending=(async()=>{
+          await restored
+          try{
+            const result=await source.load(orca,async first=>{
+              // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
+              if(stopped||snapshot.updatedAt!==null)return
+              setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
+            },{core})
+            if(stopped)return
+            if(core)lastCoreAt=Date.now()
+            setRows(result.rows,result.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
+            await publish();await save()
+          }catch(e){if(!stopped){snapshot={...snapshot,enriching:false};await publish(String(e))}}
+        })().finally(()=>{
+          pending=undefined
+          if(again!==undefined&&!stopped){const next=again;again=undefined;void refresh(next)}
+        })
+      }
+      // 本机会话（tokens、外派）每 localMs 读一次；Orca CLI 只在数据文件变化或兜底间隔到了才跑。
+      const tick=async()=>{await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs);if(!stopped)later(()=>void tick(),localMs)}
+      let watching:boolean|undefined,lastSig='',debounce:ReturnType<typeof setTimeout>|undefined
+      const watch=async()=>{
+        const sig=await fileSignature(files)
+        if(stopped)return
+        // 一个文件都 stat 不到就退回每轮都跑 CLI 的定时轮询。
+        watching=sig.replace(/\|/g,'')!==''
+        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(true)},debounceMs)}
+        lastSig=sig;later(()=>void watch(),watchMs)
+      }
+      // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。
+      orca.panels.handle('board.locale',async (input)=>{lang=language((input as {locale:string}).locale);setLanguage((input as {locale:string}).locale);await restored;await publish(snapshot.error);return {ok:true}})
+      orca.panels.handle('board.get',()=>snapshot)
+      orca.panels.handle('board.open',async({id})=>{
+        const row=raw.find(r=>r.id===id);if(!row)return {ok:false,error:tr('任务已不在看板中')}
+        try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:String(e)}}
+      })
+      // 有报告文件就在 Orca 编辑器里打开；否则把报告正文给面板展开。
+      orca.panels.handle('board.report',async({id})=>{
+        const row=raw.find(r=>r.id===id);if(!row)return {error:tr('任务已不在看板中')}
+        let error:string|undefined
+        if(row.reportPath&&source.openReport){try{await source.openReport(orca,row.reportPath);return {opened:true}}catch(e){error=tr('打开报告失败：')+(e instanceof Error?e.message:String(e))}}
+        return cleanJson({subject:row.report?.subject,body:row.report?.body,path:row.reportPath,error})
+      })
+      orca.commands.register('board.open',()=>source.openPanel())
+      orca.events.on('agent.status.changed',async e=>{
+        const row=raw.find(r=>r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||r.paneKey===e.paneKey));if(!row)return
+        row.status=activeStatus(e.state);row.at=e.receivedAt;row.since=e.receivedAt;overrides.set(row.id,{status:row.status,at:e.receivedAt})
+        await publish(snapshot.error)
+      })
+      void restored.then(()=>{if(stopped)return;if(snapshot.updatedAt!==null)void publish();later(()=>void tick(),50);void watch()})
+    },
+    deactivate(){stopped=true;for(const t of timers)clearTimeout(t);timers.clear()}
+  }
+}
+const worker=createWorker(createSource())
+export default worker.activate
+export const deactivate=worker.deactivate

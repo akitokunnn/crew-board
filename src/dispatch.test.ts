@@ -1,0 +1,112 @@
+import {test,assert} from 'orca/testing'
+import {mkdir,mkdtemp,writeFile,appendFile,stat,utimes,rm} from 'node:fs/promises'
+import {join} from 'node:path'
+import {parseInvocations,parseDispatchLog,scanTranscript,createDispatchReader,rowFromRun} from './dispatch'
+const now=Date.now()
+test('只认实际 Python 启动命令，解析 Bash 与 PowerShell 字面参数，忽略阅读/转述/dry-run',()=>{
+  const bash=parseInvocations('S=/c/Temp/fixture; cd $S && env -u X python /c/work/dispatch/scripts/run_codex.py --task "冒烟_任务书.md" --model gpt-6.1-terra --effort low --mode read --fast')
+  assert.equal(bash.length,1);assert.equal(bash[0].title,'冒烟');assert.equal(bash[0].executor,'codex');assert.equal(bash[0].model,'gpt-6.1-terra');assert.equal(bash[0].effort,'low');assert.equal(bash[0].mode,'read');assert.equal(bash[0].fast,true);assert.ok(bash[0].log?.endsWith('冒烟_任务书_codex.log'))
+  const ps=parseInvocations("Start-Process -FilePath python -ArgumentList @('C:/dispatch/run_claude.py','--task','C:/Test Folder/设计_任务书.md','--model','opus','--workdir','C:/Project')")
+  assert.equal(ps.length,1);assert.equal(ps[0].title,'设计');assert.equal(ps[0].model,'opus');assert.ok(ps[0].workdir?.endsWith('Project'))
+  assert.equal(parseInvocations('cat C:/dispatch/run_codex.py; orca send --body "python run_codex.py --task x.md"; python run_codex.py --task x.md --dry-run','C:/test').length,0)
+  const stdin=parseInvocations('python run_gemini.py --task - --name 配置_任务书 --out-dir "C:/Test Folder"')[0]
+  assert.equal(stdin.title,'配置');assert.ok(stdin.log?.endsWith('配置_任务书_gemini.log'))
+})
+test('heredoc 和 PowerShell here-string 里的示例不是启动，真正的 stdin 启动仍可识别',()=>{
+  const bash="cat > docs.md <<'EOF'\ndon't run examples\npython run_codex.py --task fake_任务书.md\nEOF\npython run_codex.py --task real_任务书.md"
+  assert.deepEqual(parseInvocations(bash,'C:/test').map(r=>r.title),['real'])
+  const ps="@'\npython run_codex.py --task fake.md\ndon't execute\n'@ | Set-Content doc.md; python run_claude.py --task real.md"
+  assert.deepEqual(parseInvocations(ps,'C:/test').map(r=>r.title),['real'])
+  assert.deepEqual(parseInvocations('python run_gemini.py --task - --name actual <<EOF\npython run_codex.py --task fake.md\nEOF','C:/test').map(r=>r.title),['actual'])
+})
+test('各 executor 的真实格式：JSONL 结束和进度、Claude/Gemini JSON 成败和用量',()=>{
+  assert.deepEqual(parseDispatchLog('codex','{"type":"item.updated","item":{"type":"reasoning","text":"private"}}',now),{completed:false,at:now,progress:'正在思考'})
+  assert.equal(parseDispatchLog('codex','{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}',now).tokens,120)
+  assert.equal(parseDispatchLog('codex','{"type":"turn.failed"}',now).failed,true)
+  assert.equal(parseDispatchLog('claude','notice\n{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"output_tokens":5}}',now).tokens,15)
+  assert.equal(parseDispatchLog('claude','{"is_error":true,"result":"failed"}',now).failed,true)
+  assert.equal(parseDispatchLog('gemini','{"response":"ok","stats":{"models":{"g":{"tokens":{"total":99}}}}}',now).tokens,99)
+  assert.equal(parseDispatchLog('gemini','{"error":"bad"}',now).failed,true)
+  assert.equal(parseDispatchLog('gemini','{"response":',now).completed,false)
+  const running=parseDispatchLog('codex','{"type":"item.started","item":{"id":"cmd","type":"command_execution","status":"in_progress"}}',now)
+  assert.equal(running.commandRunning,true)
+  const run={id:'r',identity:'r',parent:'s',provider:'codex',executor:'codex' as const,title:'长命令',fast:false,startedAt:now}
+  assert.equal(rowFromRun(run,running,now+20*60000).status,'working')
+  assert.equal(rowFromRun(run,running,now+3*3600000).status,'stuck')
+  const ended=parseDispatchLog('codex','{"type":"item.started","item":{"id":"cmd","type":"command_execution"}}\n{"type":"item.completed","item":{"id":"cmd","type":"command_execution"}}',now)
+  assert.equal(ended.commandRunning,undefined)
+})
+test('增量读取完整行、旧日志不串任务，前台 exit 与后台日志各自结算',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','dispatch-fixture-'))
+  try{
+    const dir=join(home,'.claude','projects','fixture');await mkdir(dir,{recursive:true})
+    const path=join(dir,'parent.jsonl'),brief=join(home,'前台_任务书.md'),bg=join(home,'后台_任务书.md'),stale=join(home,'旧日志_任务书.md')
+    const call=(id:string,task:string,at:number,executor='codex')=>JSON.stringify({type:'assistant',timestamp:new Date(at).toISOString(),sessionId:'parent',cwd:home,message:{content:[{type:'tool_use',name:'Bash',id,input:{command:`python run_${executor}.py --task "${task}" --model test --effort high`}}]}})
+    const output=JSON.stringify({type:'user',timestamp:new Date(now-500).toISOString(),sessionId:'parent',message:{content:[{type:'tool_result',tool_use_id:'f',content:'codex exit=0 minutes=0.1 mode=full workdir='+home}]}})
+    await writeFile(path,call('f',brief,now-2000)+'\n'+output.slice(0,30))
+    const first=await scanTranscript(path,'claude',now);assert.equal(first.calls.get('f')?.[0].completedAt,undefined)
+    await appendFile(path,output.slice(30)+'\n'+call('b',bg,now-1000)+'\n'+call('s',stale,now-2000)+'\n')
+    // 两个同名输出中，旧日志 mtime 早于本次启动，不得认作已完成。
+    const bLog=join(home,'后台_任务书_codex.log'),sLog=join(home,'旧日志_任务书_codex.log')
+    await writeFile(bLog,'{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":2}}\n')
+    await writeFile(sLog,'{"type":"turn.completed","usage":{"input_tokens":999,"output_tokens":1}}\n');await utimes(sLog,new Date(now-200000),new Date(now-200000))
+    const second=await scanTranscript(path,'claude',now,first);assert.equal(second.calls.size,3);assert.equal(second.calls.get('f')?.[0].exit,0);assert.equal(second.offset,(await stat(path)).size)
+    const reader=createDispatchReader(home),rows=await reader.load(now,[])
+    assert.equal(rows.find(x=>x.title==='前台')?.status,'done');assert.equal(rows.find(x=>x.title==='后台')?.tokens,10)
+    assert.equal(rows.find(x=>x.title==='旧日志')?.status,'working');assert.equal(rows.find(x=>x.title==='旧日志')?.tokens,undefined)
+    const again=await reader.load(now,[]);assert.equal(again.length,3)
+    const run=second.calls.get('s')![0];assert.equal(rowFromRun(run,undefined,now+16*60000).progress,'可能已中断')
+    assert.equal(rowFromRun({...run,executor:'claude'},undefined,now+16*60000).status,'working');assert.equal(rowFromRun({...run,executor:'gemini'},undefined,now+3*3600000).status,'stuck')
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('Codex 文本历史只读真实 shell 参数和对应 call_id，失败退出码保留',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','codex-dispatch-fixture-'))
+  try{
+    const dir=join(home,'.codex','sessions','2026','12','06');await mkdir(dir,{recursive:true})
+    const path=join(dir,'rollout-fixture.jsonl'),rec=(type:string,payload:object,at:number)=>JSON.stringify({type,payload,timestamp:new Date(at).toISOString()})
+    await writeFile(path,[rec('session_meta',{id:'provider-session',cwd:home},now-2000),rec('response_item',{type:'function_call',name:'shell_command',call_id:'x',arguments:JSON.stringify({command:'python run_gemini.py --task job_任务书.md --model gemini-test --mode read',workdir:home})},now-1000),rec('response_item',{type:'function_call_output',call_id:'other',output:'gemini exit=0'},now-500),rec('response_item',{type:'function_call_output',call_id:'x',output:'gemini exit=65 minutes=0.1 mode=read'},now-200)].join('\n')+'\n')
+    const rows=await createDispatchReader(home).load(now,[])
+    assert.equal(rows.length,1);assert.equal(rows[0].title,'job');assert.equal(rows[0].agent,'dispatch·gemini');assert.equal(rows[0].outcome,'failed');assert.equal(rows[0].completedAt,now-200)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('真实 Codex exec 记录结构：CommandExecution 权威、custom 回执补充、避免两种记录重复',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','real-shape-fixture-'))
+  try{
+    const path=join(home,'rollout.jsonl'),rec=(type:string,payload:object,at:number)=>JSON.stringify({type,payload,timestamp:new Date(at).toISOString()})
+    const cmd='python C:/dispatch/run_codex.py --task C:/test/真实_任务书.md --effort low',fallback='python run_claude.py --task C:/test/补充.md'
+    const custom=(id:string,c:string,at:number)=>rec('response_item',{type:'custom_tool_call',name:'exec',call_id:id,input:`text(await tools.exec_command({cmd:${JSON.stringify(c)}}))`},at)
+    const output=(id:string,value:object,at:number)=>rec('response_item',{type:'custom_tool_call_output',call_id:id,output:[{type:'input_text',text:JSON.stringify(value)}]},at)
+    const event=rec('event_msg',{type:'item_completed',item:{type:'CommandExecution',id:'exec-actual',command:['C:/Windows/powershell.exe','-Command',cmd],cwd:'file:///C:/test',duration:{secs:1,nanos:0},aggregated_output:'codex exit=0 minutes=0.1 mode=read',exit_code:0}},now-1000)
+    const exec=(id:string,command:string,code:number)=>rec('event_msg',{type:'item_completed',item:{type:'CommandExecution',id,command:['powershell.exe','-Command',command],cwd:'file:///C:/test',exit_code:code,aggregated_output:''}},now-500)
+    await writeFile(path,[custom('real',cmd,now-2000),event,output('real',{output:'codex exit=0'},now-900),custom('fallback',fallback,now-800),output('fallback',{output:'claude exit=0'},now-700),custom('unconfirmed','python run_codex.py --task C:/test/fake.md',now-600),exec('direct-fail','python run_codex.py --task C:/test/failed.md',2),exec('background','Start-Process python -ArgumentList "run_codex.py --task C:/test/bg.md"',0)].join('\n')+'\n')
+    const p=await scanTranscript(path,'codex',now);assert.equal(p.calls.size,4);assert.equal(p.calls.get('exec-actual')?.[0].title,'真实');assert.equal(p.calls.get('exec-actual')?.[0].startedAt,now-2000);assert.equal(p.calls.get('fallback')?.[0].exit,0);assert.equal(p.calls.has('real'),false);assert.equal(p.calls.has('unconfirmed'),false);assert.equal(p.calls.get('direct-fail')?.[0].exit,2);assert.equal(p.calls.get('background')?.[0].completedAt,undefined)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('重复任务书只显示最新未结算运行，同一 call_id 跨文件去重，stdin 无名不判卡',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','redisp-fixture-'))
+  try{
+    const dir=join(home,'.claude','projects','test');await mkdir(dir,{recursive:true});const task=join(home,'同任务.md')
+    const call=(id:string,cmd:string,at:number,sessionId:string)=>JSON.stringify({type:'assistant',timestamp:new Date(at).toISOString(),sessionId,cwd:home,message:{content:[{type:'tool_use',name:'Bash',id,input:{command:cmd}}]}})
+    const cmd=`python run_codex.py --task "${task}"`
+    await writeFile(join(dir,'one.jsonl'),[call('old',cmd,now-40*60000,'one'),call('new',cmd,now-60000,'one'),call('stdin','python run_codex.py --task -',now-40*60000,'one')].join('\n')+'\n')
+    await writeFile(join(dir,'fork.jsonl'),call('new',cmd,now-60000,'fork')+'\n')
+    const rows=await createDispatchReader(home).load(now,[]);assert.equal(rows.length,1);assert.equal(rows[0].status,'working');assert.equal(rows[0].title,'同任务')
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('重启 reader 从 storage 恢复文件偏移与 tokens/外派结果，只读新增字节',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','cache-restart-fixture-'))
+  try{
+    const dir=join(home,'.codex','sessions','2026','12','06');await mkdir(dir,{recursive:true});const path=join(dir,'rollout-cache.jsonl')
+    const rec=(type:string,payload:object,at:number)=>JSON.stringify({type,payload,timestamp:new Date(at).toISOString()})+'\n'
+    const prompt=rec('response_item',{type:'message',role:'user',content:[{type:'input_text',text:'You are working inside Orca. Your task ID is: task_test Your Orca session ID is: orca_session_id:s --dispatch-id ctx_cache'}]},now-2000)
+    const count=(n:number)=>rec('event_msg',{type:'token_count',info:{total_token_usage:{total_tokens:n}}},now-1000)
+    const brief=join(home,'缓存外派.md'),log=join(home,'缓存外派_codex.log')
+    const call=rec('response_item',{type:'function_call',name:'shell_command',call_id:'cached-run',arguments:JSON.stringify({command:`python run_codex.py --task "${brief}"`,workdir:home})},now-1000)
+    await writeFile(path,prompt+count(100)+call+'x'.repeat(1024*1024)+'\n');await writeFile(log,'{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}\n')
+    const values=new Map<string,any>(),store={get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}}
+    const row={id:'ctx_cache',sessionId:'s',agent:'codex',title:'缓存',model:'',effort:'',speed:'',chatId:'',chat:'',workspace:'',branch:'',status:'working' as const,note:'',startedAt:now-2000,at:now-2000,progressAt:now-2000}
+    const first=createDispatchReader(home),firstRows=await first.load(now,[],[row],store);assert.equal(firstRows[0].tokens,100);assert.equal(firstRows[1].tokens,7);assert.ok(values.get('board.local.logs.v1')?.length)
+    // 抹掉已读过的派活标记（字节数不变）：若重启后从头重读就找不到派活、拿不到 tokens。
+    await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+count(100)+call+'x'.repeat(1024*1024)+'\n');await appendFile(path,count(150));const restarted=createDispatchReader(home),restartedRows=await restarted.load(now,[],[row],store);assert.equal(restartedRows[0].tokens,150);assert.equal(restartedRows[1].tokens,7)
+  }finally{await rm(home,{recursive:true,force:true})}
+})

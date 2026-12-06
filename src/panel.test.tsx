@@ -1,0 +1,98 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+import { fixture } from './fixtures'
+test('筛选聊天、点击任务、打开报告与实时更新',async()=>{
+  let opened=''
+  const host=mockHost({requests:{'board.get':()=>fixture,'board.open':({id})=>{opened=id;return {ok:true}},'board.report':({id})=>({subject:'报告',body:fixture.rows.find(r=>r.id===id)?.report?.body})}})
+  const view=await mount(panel,{host,locale:"zh-CN"})
+  assert.ok(view.find({text:'Refactor parser'}))
+  assert.ok(view.find({text:'进行中'}));assert.ok(view.find({type:'Collapsible'}));assert.equal(view.find({text:'Parser 设计稿'}),null)
+  await view.select({label:'来源聊天'},'parser')
+  assert.ok(view.find({text:'Refactor parser'}))
+  assert.equal(view.find({text:'独立 review'}),null)
+  await view.press({text:'Refactor parser'})
+  assert.equal(opened,'stuck')
+  await view.select({label:'来源聊天'},'*')
+  await view.toggle({type:'Collapsible'})
+  assert.ok(view.find({text:'Parser 设计稿'}))
+  await view.press({text:'报告'})
+  assert.ok(view.find({text:'这里是测试报告正文。'}))
+  await view.post('board.changed',{updatedAt:Date.now(),rows:[]})
+  assert.ok(view.find({text:'现在没有在跑的子代理或派活。'}))
+  assert.deepEqual(view.errors,[]);assert.deepEqual(view.refusals,[])
+  await view.unmount()
+})
+test('时长从开始到结束；缺失项和 standard 省略，fast 和 tokens 明确才显示',()=>{
+  const row={...fixture.rows[4],startedAt:1000,completedAt:181000,model:'',effort:'',speed:'standard',tokens:270900}
+  assert.equal(panel.metadata(row,999999),'Claude · 3分')
+  assert.equal(panel.metadata({...row,durationKnown:false},999999),'Claude')
+  assert.equal(panel.metadata({...row,speed:'fast',effort:'high',model:'opus'},999999),'Claude · 3分 · opus · high · fast')
+  assert.equal(panel.metadata({...row,status:'working',startedAt:1000,tokens:undefined},61000),'Claude · 1分 · 在干')
+  assert.equal(panel.formatTokens(999),'999 tokens');assert.equal(panel.formatTokens(270900),'270.9k tokens');assert.equal(panel.formatTokens(1430000),'1.43m tokens');assert.equal(panel.formatTokens(undefined),'')
+  assert.equal(panel.formatTokens(999949),'999.9k tokens');assert.equal(panel.formatTokens(999950),'1.00m tokens');assert.equal(panel.formatTokens(999999),'1.00m tokens')
+})
+test('dispatch 与 Orca 派活共享进行中，显示独立 tokens 和可能中断进度',async()=>{
+  const {tokens:_,...base}=fixture.rows[0]
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[{...base,id:'d',agent:'dispatch·codex',title:'外派任务',progress:'可能已中断',tokens:1430000},fixture.rows[2]]})}})
+  const view=await mount(panel,{host,locale:"zh-CN"})
+  assert.ok(view.find({text:'外派任务'}));assert.ok(view.find({text:'Integration check'}));assert.ok(view.find({text:'1.43m tokens'}));assert.ok(view.find({text:'↳ 可能已中断'}))
+  assert.ok(view.find({text:'↳ 全量构建中，无冲突'}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+test('只有进行中且有进度才绘制进度行，时钟悬停区分等待对象',async()=>{
+  const active=fixture.rows[2],done={...fixture.rows[4],progress:'完成任务不应显示这一行'},waiting=fixture.rows[6]
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[active,done,waiting,{...fixture.rows[3],progress:''}]})}})
+  const view=await mount(panel,{host,locale:"zh-CN"})
+  assert.ok(view.find({text:'↳ 全量构建中，无冲突'}));assert.ok(view.find({text:'↳ 等待协调者确认报告'}))
+  await view.toggle({type:'Collapsible'})
+  assert.equal(view.find({text:'↳ 完成任务不应显示这一行'}),null)
+  assert.ok(panel.rowTooltip(waiting).startsWith('● 本轮结束，在等协调 AI'))
+  assert.ok(panel.rowTooltip({...waiting,status:'waiting-person'}).startsWith('● 等你回复'))
+  assert.ok(panel.metadata(waiting).includes('等 AI 接手'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+test('大量完成行分页而非全树渲染，刷新不会把已展开折叠项盖回去',async()=>{
+  const done=Array.from({length:95},(_,i)=>({...fixture.rows[4],id:`item-${i}`,title:`完成任务 ${i}`}))
+  const data={updatedAt:Date.now(),rows:done}
+  const host=mockHost({requests:{'board.get':()=>data}}),view=await mount(panel,{host,locale:"zh-CN"})
+  assert.equal(view.find({text:'完成任务 0'}),null)
+  await view.toggle({type:'Collapsible'});assert.ok(view.find({text:'完成任务 0'}));assert.equal(view.find({text:'完成任务 30'}),null)
+  await view.post('board.changed',{...data,updatedAt:Date.now()+1});assert.ok(view.find({text:'完成任务 0'}))
+  await view.press({text:'下一页'});assert.equal(view.find({text:'完成任务 0'}),null);assert.ok(view.find({text:'完成任务 30'}));assert.equal(view.find({text:'完成任务 60'}),null)
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+test('长完成标题独占标题行，报告移到 tokens 行并保留独立点击',async()=>{
+  const title='Windows 多模态：第一波独立评审（C1/N1/R0）',row={...fixture.rows[4],title}
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({subject:row.report?.subject,body:row.report?.body})}}),view=await mount(panel,{host,locale:"zh-CN"})
+  await view.toggle({type:'Collapsible'})
+  assert.ok(view.find({text:'Windows 多模态：第一波独立评审（C1/…'}));assert.ok(view.find({type:'Button',text:'报告'}));assert.ok(panel.rowTooltip(row).includes(title))
+  await view.press({type:'Button',text:'报告'});assert.ok(view.find({text:'这里是测试报告正文。'}))
+  const {tokens:_,...withoutTokens}=row;await view.post('board.changed',{updatedAt:Date.now()+1,rows:[withoutTokens]});assert.ok(view.find({type:'Button',text:'报告'}));assert.equal(view.find({text:'123.5k tokens'}),null)
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+
+test('进行中状态词后带时长：在干安静 5 分钟以上写没动，等待写等了多久',()=>{
+  const base={...fixture.rows[4],status:'working' as const,startedAt:0,model:'',effort:'',speed:''},now=20*3600000
+  assert.equal(panel.stateText({...base,since:now-4*60000},now),'在干')
+  assert.equal(panel.stateText({...base,since:now-12*60000},now),'在干 12分没动')
+  assert.equal(panel.stateText({...base,status:'waiting-coordinator',since:now-18*3600000-5*60000},now),'等 AI 接手 18小时')
+  assert.equal(panel.stateText({...base,status:'waiting-person',since:now-30000},now),'等你回复 1分')
+  assert.equal(panel.stateText({...base,status:'stuck',since:now-3600000},now),'卡住')
+})
+
+test('English panel locale renders English chrome and report',async()=>{
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>fixture}}),locale:'en-US'})
+  assert.ok(view.find({text:'Crew Board'}));assert.ok(view.find({text:'In progress'}));assert.ok(view.find({label:'Source chat'}))
+  await view.toggle({type:'Collapsible'});assert.ok(view.find({type:'Button',text:'Report'}));assert.ok(panel.metadata(fixture.rows[4]).includes('10m'));assert.ok(view.find({text:'123.5k tokens'}))
+  await view.unmount()
+})
+
+test('报告打不开时面板显示原因，不静默',async()=>{
+  const {report:_,...done}=fixture.rows[4],row={...done,reportPath:'C:/外面/report.md'}
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({path:row.reportPath,error:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'})}}),view=await mount(panel,{host,locale:'zh-CN'})
+  // 「已完成」展开状态是带 key 的 atom，会沿用前面测试的结果。
+  if(!view.find({type:'Button',text:'报告'}))await view.toggle({type:'Collapsible'})
+  await view.press({type:'Button',text:'报告'})
+  assert.ok(view.find({text:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})

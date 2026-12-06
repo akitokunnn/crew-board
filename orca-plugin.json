@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 2,
+  "id": "crew-board",
+  "name": "Crew Board",
+  "version": "0.1.0",
+  "description": "See every agent you dispatched from Orca at a glance: Orca bot workers and Crew-War dispatches (read-only). / 一眼看清所有派出去的 agent：Orca bot worker 与 Crew-War 外派（只读）。",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.290" },
+  "execution": "trusted-worker",
+  "main": "src/worker.ts",
+  "capabilities": [{"kind":"workspace:read"},{"kind":"workspace:write"},{"kind":"agent:read"},{"kind":"storage:own"}],
+  "contributes": {
+    "panels": [{ "id":"crew-board", "title":"Crew Board", "icon":"bot", "entry":"src/panel.tsx", "ui":"components" }],
+    "commands": [{ "id":"board.open", "title":"Open Crew Board / 打开 Crew Board" }],
+    "events": [{ "on":"agent.status.changed" }],
+    "statusBarItems": [
+      { "id":"working", "icon":"bot", "text":"— Working · — Stuck / — 在干 · — 卡住", "tone":"accent", "command":"board.open", "tooltip":"View all dispatched tasks / 查看所有派出的任务" }
+    ]
+  }
+}
