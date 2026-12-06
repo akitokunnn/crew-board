@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
 import { CORE_KEY,cacheGet,cacheSet,type CacheStore } from './cache'
 
-type Bot = { id: string; name: string }
+type Bot = { id: string; name: string; server?: { name: string; on: string } }
 export type Work = { id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
 export type ItemLink = { kind: string; ref: string; latest?: string | null; settledAt?: number | null; state?: string; report?: Report | null; reason?: string | null; pr?: string | null }
 export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
@@ -157,7 +157,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const botsPromise=(async()=>{
         if(!botCache||now-botAt>=CACHE){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache)throw e;warnings.push(t('bot 列表读取失败，使用上次发现的 bot'))}}
         if(botCache?.unreachable?.length)warnings.push(`${botCache.unreachable.length}${t(' 个 bot 主机不可达，其数据未计入')}`)
-        return botCache?.bots??[]
+        // 配对主机上的 bot 也在列表里，但 bot work / item 只认本机 bot。
+        return botCache?.bots.filter(b=>!b.server)??[]
       })()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{

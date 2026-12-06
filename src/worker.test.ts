@@ -95,6 +95,23 @@ test('稳定轮询每个 bot 两次 CLI 加 agent 一次，失败只影响对应
   calls.length=0;state='failed';now+=30000;const completed=await source.load(orca);assert.equal(calls.filter(a=>a.includes('worker-show')).length,1);assert.equal(completed.rows.find(r=>r.status==='done')?.completedAt,now)
   botCount=2;failed=true;now+=11*60000;const partial=await source.load(orca);assert.equal(partial.rows.length,1);assert.ok(partial.warnings.some(w=>w.includes('Bot1')))
 })
+test('配对主机上的 bot 不读 work / item，也不产生警告',async()=>{
+  const now=Date.now(),calls:string[][]=[]
+  const read=(async(...args:string[])=>{
+    calls.push(args)
+    if(args.join(' ')==='bot list')return {bots:[{id:'b',name:'Bot'},{id:'r',name:'Remote',server:{name:'Host',on:'Host'}}],unreachable:[]}
+    if(args.join(' ')==='agent list')return {agents:[],truncated:false}
+    if(args[0]==='bot'&&args.includes('r'))throw new Error('No bot named r')
+    if(args[0]==='bot'&&args[1]==='work')return {items:[{id:'d',dispatchId:'d1',title:'任务',agent:'codex',state:'working',startedAt:now-1000}]}
+    if(args[0]==='bot'&&args[1]==='item')return {items:[]}
+    if(args[0]==='orchestration')return {}
+    throw new Error(args.join(' '))
+  }) as typeof cli
+  const values=new Map<string,any>(),orca={storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[]})}} as unknown as OrcaWorkerApi
+  const result=await createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]}).load(orca)
+  assert.equal(result.rows.length,1);assert.deepEqual(result.warnings,[])
+  assert.equal(calls.some(a=>a[0]==='bot'&&a.includes('r')),false)
+})
 test('事件即时变黄并更新状态栏，跳转不发送消息',async()=>{
   const rows=[{...fixture.rows[2],terminalId:'t1',sessionId:'s1',report:undefined}]
   let opened='',release:()=>void=()=>{};const blocked=new Promise<void>(r=>{release=r})
