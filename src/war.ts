@@ -8,6 +8,16 @@ const LINE=/^[\uFEFF \t>*`_-]*War: (\d{8}-\d{4}-[a-z0-9]+(?:-[a-z0-9]+)*) +(.*?[
 export function warOf(text:string):War|undefined{
   const m=text.match(LINE);if(m)return {id:m[1],name:m[2]}
 }
+// 没起名的 Codex 会话用首条输入（多是任务书）当标题：Orca 派活只看 TASK 之后，取第一个 Markdown 标题，没有就取第一行；
+// 带 war 标记时前面加 war 名。和 Crew-War 的 run_codex.py 给会话起的名字一致。
+export const TITLE_LIMIT=50
+export function inputTitle(text:string):string|undefined{
+  const body=text.split('=== TASK ===').at(-1)!,war=warOf(body),rest=war?body.replace(LINE,''):body
+  const head=rest.match(/^#+\s+(.+?)\s*$/m)?.[1]??rest.split(/\r?\n/).map(l=>l.trim()).find(Boolean)
+  if(!head)return
+  const title=war?`${war.name} · ${head}`:head
+  return title.length<=TITLE_LIMIT?title:title.slice(0,TITLE_LIMIT-1)+'…'
+}
 export type WarGroup={war:War;rows:BoardRow[];active:boolean}
 // 领头排第一；war 里还有没完成的成员（或只有领头、尚未派人）就算进行中。
 export function warGroups(rows:BoardRow[]):WarGroup[]{

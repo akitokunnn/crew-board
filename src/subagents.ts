@@ -40,7 +40,7 @@ function ownerRow(rows:BoardRow[],key:string,parent:Parsed|undefined,startedAt:n
 function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[],titles:Titles,now:number):BoardRow{
   const [agent,id]=key.split(/:(.*)/),cwd=parent?.cwd,workspace=workspaces.find(w=>cwd&&w.path&&resolve(w.path).toLowerCase()===resolve(cwd).toLowerCase())
   const status=groupStatus(subagents),startedAt=Math.min(parent?.first??now,...subagents.map(s=>s.startedAt))
-  const at=Math.max(startedAt,...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined,title=parent?.title??titles.get(key)
+  const at=Math.max(startedAt,...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined,title=parent?.title??titles.get(key)??parent?.inputTitle
   const war=parent?.war?{war:parent.war}:parent?.declared?{war:parent.declared,lead:true}:{}
   return {id:`session:${id}`,title:title??t('未命名会话'),agent,model:'',effort:'',speed:'',chatId:`session:${id}`,chat:title??workspace?.name??(agent==='codex'?'Codex':'Claude Code'),
     workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents,transcript:key,...war}

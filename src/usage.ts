@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { type BoardRow, type War } from './protocol'
-import { warOf } from './war'
+import { inputTitle,warOf } from './war'
 import { readNewLines,type Cursor,type Provider } from './local-transcripts'
 import { attachSubagents,type Titles } from './subagents'
 type Usage={tokens?:number;speed?:'fast'}
@@ -11,8 +11,9 @@ type DispatchUsage={sessionId:string;baseline:number;entries:Entry[];war?:War;de
 /** Codex 子代理的派生信息（来自其会话第一条 session_meta 的 thread_spawn）；from 之前是从父会话复制来的历史。 */
 export type Spawn={parent:string;root:string;depth:number;name:string;nickname?:string;role?:string;from:number}
 /** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用；Codex 子代理另有 spawn、在跑的 turns 和 model。prompt 是首条用户消息的摘要，用于认出启动器起的会话。
- *  war：会话开头（第一条回复之前）的输入带的 war 标记；declared：不在派活里时本会话自己宣布开的 war；replied：已有回复。 */
-export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[];prompt?:string;spawn?:Spawn;turns?:string[];model?:string;war?:War;declared?:War;replied?:boolean}
+ *  war：会话开头（第一条回复之前）的输入带的 war 标记；declared：不在派活里时本会话自己宣布开的 war；replied：已有回复。
+ *  inputTitle：Codex 会话首条用户输入得出的标题，会话没在 session_index 里起名时用。 */
+export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[];prompt?:string;spawn?:Spawn;turns?:string[];model?:string;war?:War;declared?:War;replied?:boolean;inputTitle?:string}
 export const createUsageState=(child=false):Parsed=>({offset:0,mtime:0,dispatches:new Map(),entries:[],total:0,fast:false,child,...(child?{pending:[]}:{})})
 function trackTools(result:Parsed,content:unknown){
   if(!Array.isArray(content))return
@@ -35,7 +36,7 @@ export function claudeTokens(usage:any):number|undefined{
   return usage.input_tokens+usage.output_tokens+(usage.cache_creation_input_tokens??0)+(usage.cache_read_input_tokens??0)
 }
 export function ingestUsage(result:Parsed,line:string,provider:Provider){
-  if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":"session_meta"|"role":"assistant"|War: \d{8}/.test(line))return
+  if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":"session_meta"|"role":"assistant"|"type":"UserMessage"|War: \d{8}/.test(line))return
   if(provider==='claude'&&!/"type":"assistant"|"type":"attachment"|"type":"user"|"type":"custom-title"|"type":"ai-title"/.test(line))return
   let j:any;try{j=JSON.parse(line)}catch{return}
   if(provider==='claude'){
@@ -47,6 +48,8 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
   }
   // 只认第一条 session_meta：子代理会话随后还会复制父会话的 session_meta 与历史。
   if(provider==='codex'&&j.type==='session_meta'){if(result.sessionId===undefined)codexMeta(result,j.payload);return}
+  // 真正的用户输入是 UserMessage 项；response_item 里的 user 消息还混有 AGENTS.md 和环境说明。
+  if(provider==='codex'&&!result.child&&j.payload?.type==='item_completed'&&j.payload.item?.type==='UserMessage')result.inputTitle??=inputTitle(messageText(j.payload.item.content))
   if(result.spawn&&typeof j.ordinal==='number'&&j.ordinal<result.spawn.from)return
   const at=ms(j.timestamp);if(!Number.isFinite(at))return
   if(result.spawn){ingestCodexChild(result,j,at);return}

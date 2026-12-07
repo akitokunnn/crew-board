@@ -26,7 +26,7 @@ Crew runs as a `trusted-worker` plugin, because it needs to read local data that
 | Access | Why |
 | --- | --- |
 | Runs the local `orca` CLI | Read-only queries (`bot list`, `agent list`, `orchestration inbox`) to list workers, their status and reports. The only other calls are navigation you trigger by clicking (`terminal switch`, `plugin open`). |
-| Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`, and Codex's chat titles in `~/.codex/session_index.jsonl`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. To tell which session a dispatch launcher started, it compares a digest of the brief with the session's first message. It reads incrementally by file offset and never stores conversation text. |
+| Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`, and Codex's chat titles in `~/.codex/session_index.jsonl`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. To tell which session a dispatch launcher started, it compares a digest of the brief with the session's first message. A Codex chat with no title in `session_index.jsonl` is shown under a short title taken from its first message (the first heading, or the first line). It reads incrementally by file offset and stores no conversation text beyond that title. |
 | Watches Orca's orchestration database file for changes (`stat` only) | To refresh quickly when something changes instead of polling the CLI all the time. |
 | `workspace:read`, `agent:read` | List workspaces and agent activity. |
 | `workspace:write` | Only to open a workspace, focus a terminal or open a report file when you click. |
@@ -60,4 +60,4 @@ Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 
 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 
-权限：插件以 `trusted-worker` 运行，用于调用本机 `orca` CLI 做只读查询，以及只读本机 Claude Code / Codex 会话记录来识别 dispatch、子代理并统计 tokens。所有数据只在本机处理：**不联网、不上传、不做统计**。`workspace:write` 只用于你点击时打开工作区、聚焦终端或打开报告文件。
+权限：插件以 `trusted-worker` 运行，用于调用本机 `orca` CLI 做只读查询，以及只读本机 Claude Code / Codex 会话记录来识别 dispatch、子代理并统计 tokens；Codex 会话在 `session_index.jsonl` 里没有标题时，用首条消息的第一个标题行（没有就取第一行）作短标题，除此之外不保存会话内容。所有数据只在本机处理：**不联网、不上传、不做统计**。`workspace:write` 只用于你点击时打开工作区、聚焦终端或打开报告文件。

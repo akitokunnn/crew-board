@@ -72,7 +72,8 @@ async function codexHome(){
     tokens(5,now-25*MIN,99999,224998),codexLine(6,now-24*MIN,'event_msg',{type:'task_complete',turn_id:'t1'})].join('\n')+'\n')
   await writeFile(join(day,'rollout-grand.jsonl'),[codexLine(0,now-20*MIN,'session_meta',spawned('grand','child',2,'/root/web_audit/deep_check',1)),codexLine(1,now-20*MIN,'event_msg',{type:'task_started',turn_id:'g1'}),
     codexLine(2,now-19*MIN,'response_item',{type:'function_call',call_id:'c1',name:'shell'})].join('\n')+'\n')
-  await writeFile(join(day,'rollout-chat.jsonl'),[codexLine(0,now-10*MIN,'session_meta',{id:'chat',cwd:'C:/work'})].join('\n')+'\n')
+  await writeFile(join(day,'rollout-chat.jsonl'),[codexLine(0,now-10*MIN,'session_meta',{id:'chat',cwd:'C:/work'}),
+    codexLine(1,now-10*MIN,'event_msg',{type:'item_completed',item:{type:'UserMessage',content:[{type:'text',text:'# 首条输入的标题'}]}})].join('\n')+'\n')
   await writeFile(join(home,'.codex','session_index.jsonl'),[{id:'chat',thread_name:'旧名字'},{id:'chat',thread_name:'评估单人绝本'}].map(x=>JSON.stringify(x)).join('\n')+'\n')
   await writeFile(join(day,'rollout-chat-child.jsonl'),[codexLine(0,now-5*MIN,'session_meta',{...spawned('chatchild','chat',1,'/root/explore',0),session_id:'chat'}),codexLine(1,now-5*MIN,'event_msg',{type:'task_started',turn_id:'x'}),
     codexLine(2,now-2*MIN,'event_msg',{type:'agent_message',message:'…'})].join('\n')+'\n')
@@ -89,7 +90,7 @@ test('Codex 子代理挂在派活 worker 下：任务名、在跑与结束、最
     assert.equal(child.tokens,224998);assert.equal(child.model,'gpt-6.2-astra');assert.equal(child.startedAt,now-30*MIN);assert.equal(child.completedAt,now-24*MIN)
     assert.equal(grand.activityAt,undefined,'工具调用还没结果，不判卡')
     const chat=rows.find(r=>r.id==='session:chat')!
-    assert.equal(chat.agent,'codex');assert.equal(chat.group,true);assert.equal(chat.title,'评估单人绝本','Codex 会话标题取 session_index 里最后一次命名')
+    assert.equal(chat.agent,'codex');assert.equal(chat.group,true);assert.equal(chat.title,'评估单人绝本','Codex 会话标题取 session_index 里最后一次命名，优先于首条输入')
 assert.deepEqual(chat.subagents!.map(s=>[s.title,s.status]),[['explore','working']])
   }finally{await rm(home,{recursive:true,force:true})}
 })

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDispatchReader } from './dispatch'
 import { counts, visibleRows, type BoardRow } from './protocol'
-import { warGroups, warOf } from './war'
+import { TITLE_LIMIT, inputTitle, warGroups, warOf } from './war'
 import { fixture } from './fixtures'
 
 const now=Date.now(),MIN=60000,WAR='War: 20261207-1133-greet 问候函数',war={id:'20261207-1133-greet',name:'问候函数'}
@@ -15,6 +15,14 @@ test('war 标记只认固定格式的整行：容许 BOM 与 Markdown 包装，�
   assert.equal(warOf('War: greet 问候函数'),undefined)
   assert.equal(warOf('War: 20261207-1133-Greet 问候函数'),undefined)
   assert.equal(warOf('War: 20261207-1133-greet'),undefined)
+})
+test('没起名的 Codex 会话按首条输入取标题：Orca 派活只看 TASK 之后，第一个标题行，带 war 标记时加 war 名，过长截断',()=>{
+  assert.equal(inputTitle(`${WAR}\n\n# 实现 greet\n## 步骤`),'问候函数 · 实现 greet')
+  assert.equal(inputTitle(`﻿${WAR}\r\n开个作战室\r\n细节`),'问候函数 · 开个作战室')
+  assert.equal(inputTitle('\n  开个作战室：结账重试\n细节'),'开个作战室：结账重试')
+  assert.equal(inputTitle('You are working inside Orca.\n# 不算这里\n=== TASK ===\n任务：修 run_codex.py\n'),'任务：修 run_codex.py')
+  const long=inputTitle('# '+'x'.repeat(80))!;assert.equal(long.length,TITLE_LIMIT);assert.ok(long.endsWith('…'))
+  assert.equal(inputTitle('  \n'),undefined)
 })
 test('War Room 分组：领头排第一，成员都完成才算结束，只有领头时也算进行中',()=>{
   const base:BoardRow={...fixture.rows[2],war}
@@ -60,5 +68,18 @@ test('带标记的 agent 归到 War Room：领头、启动器执行方（任务�
     // 领头会话本身不计入在干。
     assert.equal(counts(inWar).working,counts(inWar.filter(r=>!r.lead)).working)
     const [group]=warGroups(rows);assert.equal(group.rows[0].id,'session:lead');assert.equal(group.active,true)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('直接用 Codex 开的 war 领头没有起名时，标题取首条用户输入，不取 AGENTS.md 等注入内容',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','codex-lead-fixture-')),day=join(home,'.codex','sessions','2026','12','07')
+  try{
+    await mkdir(day,{recursive:true})
+    const user=(text:string)=>codex(now-10*MIN,'event_msg',{type:'item_completed',item:{type:'UserMessage',content:[{type:'text',text}]}})
+    await writeFile(join(day,'rollout-codexlead.jsonl'),[codex(now-10*MIN,'session_meta',{id:'codexlead',cwd:'C:/work'}),
+      codex(now-10*MIN,'response_item',{type:'message',role:'user',content:[{type:'input_text',text:'# AGENTS.md instructions'}]}),
+      user('开个作战室：结账重试\n要求……'),codex(now-9*MIN,'response_item',{type:'message',role:'assistant',content:[{type:'output_text',text:`开局：\n${WAR}`}]}),
+      user('# 第二条输入不算')].join('\n')+'\n')
+    const lead=(await createDispatchReader(home).load(now,[])).find(r=>r.id==='session:codexlead')!
+    assert.equal(lead.lead,true);assert.equal(lead.title,'开个作战室：结账重试');assert.equal(lead.chat,'开个作战室：结账重试')
   }finally{await rm(home,{recursive:true,force:true})}
 })

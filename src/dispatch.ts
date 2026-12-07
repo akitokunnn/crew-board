@@ -260,8 +260,8 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 // 游标与摘要只供重启后少读字节；storage 是一个整文件，活跃会话每轮都在长，最多每 saveMs 写一次。
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
-  // v5：新增 war 标记字段，旧游标已越过这些行，换键重读并清掉旧键。
-  const shardCount=8,keyOf=(i:number)=>`board.local.v5.${i}`,staleKeys=(i:number)=>[2,3,4].map(v=>`board.local.v${v}.${i}`),saved=new Map<number,string>(),logKey='board.local.logs.v2'
+  // v6：新增 Codex 首条输入的标题，旧游标已越过这些行，换键重读并清掉旧键。
+  const shardCount=8,keyOf=(i:number)=>`board.local.v6.${i}`,staleKeys=(i:number)=>[2,3,4,5].map(v=>`board.local.v${v}.${i}`),saved=new Map<number,string>(),logKey='board.local.logs.v2'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
