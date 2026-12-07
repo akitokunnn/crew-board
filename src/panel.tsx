@@ -102,7 +102,7 @@ export default function Panel(){
   const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),active=rows.filter(r=>r.status!=='done'),completed=rows.filter(r=>r.status==='done')
   const open=read(completedOpen)
   return <Stack gap="sm">
-    <Row justify="between" align="center"><Heading level={2}>{tr('Crew Board · 派活看板')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
+    <Row justify="between" align="center"><Heading level={2}>{tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
     <Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{set(chat,value);set(chosen,null);set(activePage,0);set(completedPage,0)}}/>
     {data.error&&<Text tone="warning" size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text>}
     {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}

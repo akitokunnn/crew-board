@@ -1,9 +1,9 @@
 {
   "name": "crew-board",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "license": "MIT",
-  "description": "Crew Board for Orca",
+  "description": "Crew for Orca",
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"

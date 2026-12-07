@@ -34,7 +34,7 @@ export function createWorker(source:Source,options:WorkerOptions={}){
         snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error }) as Snapshot
         const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
         const c=counts(snapshot.rows),partial=!!snapshot.warnings?.length,amount=(n:number)=>snapshot.updatedAt===null?'—':`${n}${error||partial?'*':''}`
-        const text=`${amount(c.working)} ${tr("在干")} · ${amount(c.stuck)} ${tr("卡住")}`,tooltip=(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew Board'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
+        const text=`${amount(c.working)} ${tr("在干")} · ${amount(c.stuck)} ${tr("卡住")}`,tooltip=(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
         const barSig=JSON.stringify({text,tooltip});if(barSig!==bar){await orca.host.call('statusBar.update',{id:'working',text,tone:'accent',tooltip});bar=barSig}
       }
       // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度等变化时最多每 saveMs 写一次。

@@ -82,7 +82,7 @@ test('进行中状态词后带时长：在干安静 5 分钟以上写没动，�
 
 test('English panel locale renders English chrome and report',async()=>{
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>fixture}}),locale:'en-US'})
-  assert.ok(view.find({text:'Crew Board'}));assert.ok(view.find({text:'In progress'}));assert.ok(view.find({label:'Source chat'}))
+  assert.ok(view.find({text:'Crew'}));assert.ok(view.find({text:'In progress'}));assert.ok(view.find({label:'Source chat'}))
   await view.toggle({type:'Collapsible'});assert.ok(view.find({type:'Button',text:'Report'}));assert.ok(panel.metadata(fixture.rows[4]).includes('10m'));assert.ok(view.find({text:'123.5k tokens'}))
   await view.unmount()
 })

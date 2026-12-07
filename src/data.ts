@@ -102,7 +102,7 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
   const matches=plugins.filter(p=>p.pluginKey.endsWith('.crew-board')&&p.panels?.some(panel=>panel.id==='crew-board'))
   const running=matches.filter(p=>p.status==='running')
   const candidates=running.length?running:matches
-  if(candidates.length!==1)throw new Error(t('无法唯一识别 Crew Board 插件'))
+  if(candidates.length!==1)throw new Error(t('无法唯一识别 Crew 插件'))
   return candidates[0].pluginKey
 }
 export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader()): Source {

@@ -1,4 +1,4 @@
-# Crew Board
+# Crew
 
 An [Orca](https://github.com/stablyai/orca) sidebar panel that shows every agent you have dispatched, in one place:
 
@@ -20,7 +20,7 @@ Requires Orca 1.4.290 or newer.
 
 ## Permissions and why
 
-Crew Board runs as a `trusted-worker` plugin, because it needs to read local data that sandboxed panels cannot reach. Everything it does stays on your machine: **no network access, no telemetry, nothing is uploaded.**
+Crew runs as a `trusted-worker` plugin, because it needs to read local data that sandboxed panels cannot reach. Everything it does stays on your machine: **no network access, no telemetry, nothing is uploaded.**
 
 | Access | Why |
 | --- | --- |
@@ -35,7 +35,7 @@ It never runs dispatch commands, never edits your files and never changes Crew-W
 
 ## Relationship to Crew-War
 
-[Crew-War](https://github.com/akitokunnn/Crew-War) is a set of skills for running work across several AI agents (dispatch, crew missions, war rooms). Crew Board is its read-only dashboard inside Orca: it recognises the runs Crew-War's dispatch skill starts and shows them next to Orca's own bot workers. Crew Board also works on its own for Orca bot workers.
+[Crew-War](https://github.com/akitokunnn/Crew-War) is a set of skills for running work across several AI agents (dispatch, crew missions, war rooms). Crew is its read-only dashboard inside Orca: it recognises the runs Crew-War's dispatch skill starts and shows them next to Orca's own bot workers. Crew also works on its own for Orca bot workers.
 
 ## Development
 
@@ -55,7 +55,7 @@ MIT
 
 ## 中文说明
 
-Crew Board（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具开的子代理列在开它的任务下（不是派活的聊天则单独成一行），在跑的计入「在干」。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
+Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具开的子代理列在开它的任务下（不是派活的聊天则单独成一行），在跑的计入「在干」。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 
