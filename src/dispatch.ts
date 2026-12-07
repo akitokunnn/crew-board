@@ -1,7 +1,7 @@
 import { stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
-import { DAY, IDLE, type BoardRow } from './protocol'
+import { DAY, IDLE, type BoardRow, type War } from './protocol'
 import { claudeTokens,createUsageState,ingestUsage,enrichUsage,promptKey,type Parsed } from './usage'
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { cacheGet,cacheSet,type CacheStore } from './cache'
 import { processCommandLines } from './processes'
 import { createCodexTitles } from './subagents'
+import { warOf } from './war'
 
 type Executor='codex'|'claude'|'gemini'
 export type Invocation={executor:Executor;title:string;model?:string;effort?:string;mode?:string;fast:boolean;workdir?:string;log?:string;brief?:string}
@@ -259,8 +260,8 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 // 游标与摘要只供重启后少读字节；storage 是一个整文件，活跃会话每轮都在长，最多每 saveMs 写一次。
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
-  // v4：新增 Codex 子代理与首条消息摘要，旧游标已越过这些行，换键重读并清掉旧键。
-  const shardCount=8,keyOf=(i:number)=>`board.local.v4.${i}`,staleKeys=(i:number)=>[`board.local.v2.${i}`,`board.local.v3.${i}`],saved=new Map<number,string>(),logKey='board.local.logs.v2'
+  // v5：新增 war 标记字段，旧游标已越过这些行，换键重读并清掉旧键。
+  const shardCount=8,keyOf=(i:number)=>`board.local.v5.${i}`,staleKeys=(i:number)=>[2,3,4].map(v=>`board.local.v${v}.${i}`),saved=new Map<number,string>(),logKey='board.local.logs.v2'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
@@ -276,17 +277,24 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
     if(await cacheGet(store,'board.local.logs.v1'))await cacheSet(store,'board.local.logs.v1',null)
     const logEntries=await cacheGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(logEntries){for(const [path,entry] of logEntries)logs.set(path,entry);savedLogs=JSON.stringify(logEntries)}
   }
+  // 任务书只读一次（按 mtime 缓存）：摘要用来认出启动器起的会话，war 标记决定它归哪个 War Room。
+  const briefs=new Map<string,{mtime:number;key:string;war?:War}>()
+  async function briefOf(path?:string){
+    if(!path)return
+    try{
+      const s=await stat(path),cached=briefs.get(path);if(cached?.mtime===s.mtimeMs)return cached
+      const text=await readFile(path,'utf8'),brief={mtime:s.mtimeMs,key:promptKey(text),war:warOf(text)};briefs.set(path,brief);return brief
+    }catch{/* 任务书已移走或用 stdin 交付 */}
+  }
   // 启动器经 stdin 把任务书交给 claude -p，那次会话的首条用户消息就是任务书原文；结束前日志里还没有 session_id，
   // 靠任务书内容、工作目录和开始时间认出它。
-  const briefs=new Map<string,{mtime:number;key:string}>()
-  async function launchedSession(r:Run){
-    if(r.executor!=='claude'||!r.brief)return
-    let key:string
-    try{const s=await stat(r.brief),cached=briefs.get(r.brief);if(cached?.mtime===s.mtimeMs)key=cached.key;else{key=promptKey(await readFile(r.brief,'utf8'));briefs.set(r.brief,{mtime:s.mtimeMs,key})}}catch{return}
+  function launchedSession(r:Run,key?:string){
+    if(r.executor!=='claude'||!key)return
     const same=(a?:string,b?:string)=>!!a&&!!b&&resolve(a).toLowerCase()===resolve(b).toLowerCase()
     return [...transcripts.values()].map(t=>t.usage).filter(u=>u.prompt===key&&u.sessionId&&u.first!==undefined&&u.first>=r.startedAt-60000&&(!r.workdir||same(u.cwd,r.workdir)))
       .sort((a,b)=>a.first!-b.first!)[0]?.sessionId
   }
+  const sessionWar=(provider:string,id:string)=>[...transcripts.values()].find(t=>t.provider===provider&&t.usage.sessionId===id)?.usage.war
   let persistedAt=0
   async function persist(store?:CacheStore){
     if(!store||Date.now()-persistedAt<saveMs)return
@@ -324,7 +332,9 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
       }
       // 启动器把最终回复写到 <brief>_last.md，结束后且确是本次写的才算报告。
       if(row.outcome!=='aborted'&&row.status==='done'&&r.log){const last=r.log.replace(/_(codex|claude|gemini)\.log$/i,'_last.md');try{if(last!==r.log&&(await stat(last)).mtimeMs>=r.startedAt)row.reportPath=last}catch{/* 没有最终回复 */}}
-      const session=log?.session??await launchedSession(r);if(session&&r.executor!=='gemini')row.transcript=`${r.executor}:${session}`
+      const brief=await briefOf(r.brief),session=log?.session??launchedSession(r,brief?.key)
+      if(session&&r.executor!=='gemini')row.transcript=`${r.executor}:${session}`
+      const war=brief?.war??(session?sessionWar(r.executor,session):undefined);if(war)row.war=war
       rows.push(row);shown.push([r,row])
     }
     // 中止的派活若有同目录、同前缀（如 x_go → x_finish）的后续派活成功完成，标出接手者。

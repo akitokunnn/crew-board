@@ -36,12 +36,14 @@ function ownerRow(rows:BoardRow[],key:string,parent:Parsed|undefined,startedAt:n
   const owned=rows.filter(r=>parent?.dispatches.get(r.id)?.sessionId===r.sessionId).sort((a,b)=>b.startedAt-a.startedAt)
   return owned.find(r=>r.startedAt<=startedAt)??owned[0]
 }
-function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[],titles:Titles):BoardRow{
+// 会话行：不是派活、只承载子代理的聊天；或宣布开 war 的领头会话（可能还没有子代理）。
+function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[],titles:Titles,now:number):BoardRow{
   const [agent,id]=key.split(/:(.*)/),cwd=parent?.cwd,workspace=workspaces.find(w=>cwd&&w.path&&resolve(w.path).toLowerCase()===resolve(cwd).toLowerCase())
-  const status=groupStatus(subagents),startedAt=Math.min(...subagents.map(s=>s.startedAt))
-  const at=Math.max(...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined,title=parent?.title??titles.get(key)
+  const status=groupStatus(subagents),startedAt=Math.min(parent?.first??now,...subagents.map(s=>s.startedAt))
+  const at=Math.max(startedAt,...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined,title=parent?.title??titles.get(key)
+  const war=parent?.war?{war:parent.war}:parent?.declared?{war:parent.declared,lead:true}:{}
   return {id:`session:${id}`,title:title??t('未命名会话'),agent,model:'',effort:'',speed:'',chatId:`session:${id}`,chat:title??workspace?.name??(agent==='codex'?'Codex':'Claude Code'),
-    workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents,transcript:key}
+    workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents,transcript:key,...war}
 }
 export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspaces:Workspace[],now:number,titles:Titles=new Map()):Promise<BoardRow[]>{
   const parents=new Map<string,Parsed>(),bySession=new Map<string,Subagent[]>()
@@ -57,8 +59,11 @@ export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspa
   for(const [key,subagents] of bySession){
     const parent=parents.get(key),orphans:Subagent[]=[]
     for(const s of subagents.sort((a,b)=>a.startedAt-b.startedAt)){const owner=ownerRow(rows,key,parent,s.startedAt);if(owner)attached.set(owner.id,[...attached.get(owner.id)??[],s]);else orphans.push(s)}
-    if(orphans.length)extra.push(sessionRow(key,parent,orphans,workspaces,titles))
+    if(orphans.length)extra.push(sessionRow(key,parent,orphans,workspaces,titles,now))
   }
+  // 领头不是派活，没有子代理时也要在它的 War Room 里占一行。
+  const linked=new Set([...rows,...extra].map(r=>r.transcript))
+  for(const [key,p] of parents)if(p.declared&&!p.war&&!p.dispatches.size&&!linked.has(key))extra.push(sessionRow(key,p,[],workspaces,titles,now))
   return [...rows.map(r=>attached.has(r.id)?{...r,subagents:attached.get(r.id)}:r),...extra]
 }
 // Codex 桌面版把会话标题追加在 session_index.jsonl（同一会话改名会追加新行，取最后一条）；文件没变就沿用上次结果。

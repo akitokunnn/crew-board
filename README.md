@@ -5,6 +5,7 @@ An [Orca](https://github.com/stablyai/orca) sidebar panel that shows every agent
 - **Orca bot workers** started through Orca orchestration.
 - **Codex / Claude Code / Gemini CLI runs** started by the dispatch skill of [Crew-War](https://github.com/akitokunnn/Crew-War).
 - **Claude Code and Codex subagents** (Claude Code's Agent tool, Codex's spawned agents), listed under the task that started them, including Claude Code and Codex runs started by the Crew-War dispatch launcher, or under their chat when that chat is not a dispatched task. Running ones count as working.
+- **War Room groups** for [Crew-War](https://github.com/akitokunnn/Crew-War) war rooms: every agent whose brief starts with the war's `War: <id> <name>` line (Orca workers and dispatch launches, Claude Code and Codex alike), plus the lead session that announced it, is listed under one "War Room · <name>" group instead of the normal list. Agents without that line are never grouped by guesswork.
 
 For each agent it shows the status (in progress, waiting for you, waiting for the coordinating AI, stuck, done, failed), how long it has been idle, the latest progress note, model and reasoning effort when there is real evidence for them, token usage, and the final report. Click a title to jump to its terminal or workspace; click **Report** to open the report file in Orca's editor or read it inline. A status bar item shows "N Working · N Stuck".
 
@@ -55,7 +56,7 @@ MIT
 
 ## 中文说明
 
-Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
+Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。Crew-War 的 war room 里任务书第一行带 `War: <id> <名字>` 的 agent（Orca 起的、dispatch 起的，Claude Code 和 Codex 都算）连同宣布开 war 的领头会话，归到「War Room · <名字>」分组，不再出现在普通列表；没有这行的不靠猜测归组。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 

@@ -1,6 +1,7 @@
 export type Status = 'stuck' | 'waiting-person' | 'waiting-coordinator' | 'working' | 'done'
 export type Report = { subject: string; body?: string; url?: string }
 /** 会话里用 Agent 工具开的子代理；activityAt 缺失表示没有可判卡的活动信息。 */
+export type War = { id: string; name: string }
 export type Subagent = { id: string; title: string; type: string; model: string; status: 'working' | 'stuck' | 'done'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
 export type BoardRow = {
   id: string; title: string; agent: string; model: string; effort: string; speed: string; tokens?:number;
@@ -13,6 +14,9 @@ export type BoardRow = {
   subagents?: Subagent[];
   /** 这一行对应的本机会话（"claude:<会话 ID>" 或 "codex:<thread ID>"），用于挂上它开的子代理。 */
   transcript?: string;
+  /** 所属 war（任务书带 Crew-War 的 war 标记）；lead 表示这是宣布该 war 的领头会话，不判状态、不计数。 */
+  war?: War;
+  lead?: boolean;
   /** 不是派活、只承载子代理的会话行：状态由子代理决定，本身不计数。 */
   group?: boolean;
 }
@@ -30,6 +34,8 @@ export function groupStatus(subagents: Subagent[]): Status {
 export function classify(row: BoardRow, now: number): BoardRow {
   const subagents = row.subagents?.map(s => classifySubagent(s, now))
   if (subagents) row = { ...row, subagents }
+  // 领头会话是主人自己的聊天，没有派活状态：只在它的子代理卡住时提示。
+  if (row.group && row.lead) return { ...row, status: subagents?.some(s => s.status === 'stuck') ? 'stuck' : 'working' }
   if (row.group && subagents) return { ...row, status: groupStatus(subagents) }
   if (row.status !== 'working') return row
   const at = Math.max(row.progressAt, row.activityAt ?? 0)

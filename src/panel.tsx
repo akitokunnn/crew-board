@@ -1,5 +1,6 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, type BoardRow, type Snapshot, type Subagent } from './protocol'
+import { EMPTY, counts, type BoardRow, type Snapshot, type Subagent } from './protocol'
+import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
 const tr=(key:Parameters<typeof t>[0])=>t(key,language(env.locale))
@@ -11,7 +12,7 @@ const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:st
 const clock=atom('board.clock',Date.now())
 const tone={stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success',done:'success'} as const
 const icon={stuck:'●', 'waiting-person':'●','waiting-coordinator':'●',working:'●',done:'✓'}
-const stateLabel=(row:BoardRow)=>row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
+const stateLabel=(row:BoardRow)=>row.lead&&row.group?'':row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   const timer=setInterval(()=>set(clock,Date.now()),60000)
@@ -61,7 +62,7 @@ export function stateText(row:BoardRow,now=Date.now()){
 }
 export function metadata(row:BoardRow,now=Date.now()){
   const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent
-  return [type,row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(Boolean).join(' · ')
+  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(Boolean).join(' · ')
 }
 export function formatTokens(tokens?:number){
   if(tokens===undefined)return ''
@@ -82,7 +83,7 @@ function TaskRow({row}:{row:BoardRow}){
   const hasReport=row.status==='done'&&(!!row.report||!!row.reportPath),tokens=formatTokens(row.tokens)
   return <Box border={highlighted?tone[row.status]:false} background={highlighted?tone[row.status]:'none'} radius="sm" padding="xs" gap="none">
     <Row align="center" gap="xs">
-      <Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':tone[row.status]} muted={row.status==='waiting-coordinator'} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text>
+      <Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':row.lead&&row.group&&row.status!=='stuck'?'neutral':tone[row.status]} muted={row.status==='waiting-coordinator'||!!(row.lead&&row.group)} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text>
       <Box grow minWidth={0}><Row align="center" gap="none"><Button variant="ghost" size="xs" tooltip={tooltip} onPress={()=>openRow(row)}>{compactTitle(row.title)}</Button></Row></Box>
     </Row>
     <Text muted size="xs">{metadata(row,read(clock))}</Text>
@@ -92,6 +93,18 @@ function TaskRow({row}:{row:BoardRow}){
     {read(chosen)===row.id&&read(reportDetail)&&<Box border radius="md" padding="sm" gap="xs"><Row justify="between"><Heading level={3}>{tr('报告')}</Heading><Button variant="ghost" size="xs" onPress={()=>set(chosen,null)}>{tr('关闭')}</Button></Row>{read(reportDetail)?.subject&&<Text weight="semibold">{read(reportDetail)?.subject}</Text>}{read(reportDetail)?.body&&<Text>{read(reportDetail)?.body}</Text>}{read(reportDetail)?.path&&<Text muted size="xs">{tr('报告文件：')}{read(reportDetail)?.path}</Text>}</Box>}
   </Box>
 }
+export function warSummary(group:WarGroup){
+  const members=group.rows.filter(r=>!r.lead),{working,stuck}=counts(group.rows)
+  return [tr('{} 个 agent').replace('{}',String(members.length)),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
+}
+// 一个 war 的全部 agent 列在一起（领头在前），不再出现在下面的普通列表里。
+function WarRoom({group}:{group:WarGroup}){
+  return <Box border radius="md" padding="sm" gap="xs">
+    <Heading level={3}>War Room · {group.war.name}</Heading>
+    <Text muted size="xs">{warSummary(group)}</Text>
+    <Stack gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Stack>
+  </Box>
+}
 function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:number)=>void}){
   const total=Math.ceil(rows.length/PAGE),index=Math.min(page,Math.max(0,total-1))
   return <Stack gap="xs">{rows.slice(index*PAGE,(index+1)*PAGE).map(row=><TaskRow key={row.id} row={row}/>)}{total>1&&<Row justify="between" align="center"><Button variant="ghost" size="xs" disabled={index===0} onPress={()=>onPage(index-1)}>{tr('上一页')}</Button><Text muted size="xs">{index+1} / {total}</Text><Button variant="ghost" size="xs" disabled={index===total-1} onPress={()=>onPage(index+1)}>{tr('下一页')}</Button></Row>}</Stack>
@@ -99,7 +112,8 @@ function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:n
 export default function Panel(){
   const data=read(snapshot),options=[{value:'*',label:tr('全部聊天')},...Array.from(new Map(data.rows.filter(r=>r.chatId&&r.chat).map(r=>[r.chatId,r.chat])).entries(),([value,label])=>({value,label}))]
   const filter=options.some(o=>o.value===read(chat))?read(chat):'*'
-  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),active=rows.filter(r=>r.status!=='done'),completed=rows.filter(r=>r.status==='done')
+  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),plain=rows.filter(r=>!r.war),active=plain.filter(r=>r.status!=='done'),completed=plain.filter(r=>r.status==='done')
+  const wars=warGroups(rows),activeWars=wars.filter(g=>g.active),doneWars=wars.filter(g=>!g.active)
   const open=read(completedOpen)
   return <Stack gap="sm">
     <Row justify="between" align="center"><Heading level={2}>{tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
@@ -107,9 +121,10 @@ export default function Panel(){
     {data.error&&<Text tone="warning" size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text>}
     {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}
     {read(actionError)&&<Text tone="danger" size="xs">{read(actionError)}</Text>}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length?<PageRows rows={active} page={read(activePage)} onPage={p=>set(activePage,p)}/>:<Text muted size="sm">{data.updatedAt===null&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
-    <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
-      <PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/>
+    {activeWars.map(g=><WarRoom key={g.war.id} group={g}/>)}
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length?(active.length?<PageRows rows={active} page={read(activePage)} onPage={p=>set(activePage,p)}/>:null):<Text muted size="sm">{data.updatedAt===null&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
+      <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
     </Collapsible>
   </Stack>
 }

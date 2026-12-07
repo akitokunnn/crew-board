@@ -71,7 +71,9 @@ const copy = {
   "Agent 列表受限，未返回的活动按未知处理": "Agent list limited; omitted activity treated as unknown",
   "该工作区已不可用，来源聊天见悬停提示": "Workspace unavailable; hover to see source chat",
   "Orca CLI 读取失败": "Orca CLI read failed",
-  "未命名会话": "Untitled session"
+  "未命名会话": "Untitled session",
+  "领头": "Lead",
+  "{} 个 agent": "{} agents"
 } as const
 export type Language="zh"|"en"
 export function language(locale=Intl.DateTimeFormat().resolvedOptions().locale):Language{return locale.toLowerCase().startsWith("zh")?"zh":"en"}
