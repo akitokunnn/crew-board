@@ -256,7 +256,8 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 // 游标与摘要只供重启后少读字节；storage 是一个整文件，活跃会话每轮都在长，最多每 saveMs 写一次。
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home)
-  const shardCount=8,keyOf=(i:number)=>`board.local.v2.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v1'
+  // v3：子代理记录新增活动与上下文字段，旧 v2 游标已越过这些行，换键重读并清掉旧键。
+  const shardCount=8,keyOf=(i:number)=>`board.local.v3.${i}`,staleKey=(i:number)=>`board.local.v2.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v1'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
@@ -264,6 +265,7 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
   async function restore(store?:CacheStore){
     if(restored||!store)return;restored=true
     for(let i=0;i<shardCount;i++){
+      if(await cacheGet(store,staleKey(i)))await cacheSet(store,staleKey(i),null)
       const entries=await cacheGet<[string,Stored][]>(store,keyOf(i));if(!entries)continue
       for(const [path,state] of entries)transcripts.set(path,hydrate(state))
       saved.set(i,JSON.stringify(entries))

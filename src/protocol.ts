@@ -1,5 +1,7 @@
 export type Status = 'stuck' | 'waiting-person' | 'waiting-coordinator' | 'working' | 'done'
 export type Report = { subject: string; body?: string; url?: string }
+/** 会话里用 Agent 工具开的子代理；activityAt 缺失表示没有可判卡的活动信息。 */
+export type Subagent = { id: string; title: string; type: string; model: string; status: 'working' | 'stuck' | 'done'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
 export type BoardRow = {
   id: string; title: string; agent: string; model: string; effort: string; speed: string; tokens?:number;
   chatId: string; chat: string; workspace: string; branch: string;
@@ -8,6 +10,9 @@ export type BoardRow = {
   completedAt?: number; durationKnown?:boolean; report?: Report; reportPath?: string; outcome?:'success'|'failed'|'aborted'; takenOverBy?:string; progress?:string;
   /** 在干：最近一次动静；等待：进入等待的时刻。 */
   since?: number;
+  subagents?: Subagent[];
+  /** 不是派活、只承载子代理的会话行：状态由子代理决定，本身不计数。 */
+  group?: boolean;
 }
 export type Snapshot = { rows: BoardRow[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
@@ -16,7 +21,14 @@ export const IDLE = 15 * 60 * 1000
 export const isWaiting = (s?: string) => s === 'blocked' || s === 'waiting'
 export const isSettled = (s?: string) => ['completed','failed','cancelled','canceled','stopped','abandoned','done'].includes(s ?? '')
 export const activeStatus = (state?:string): Status => isWaiting(state) ? 'waiting-person' : state==='done' ? 'waiting-coordinator' : 'working'
+const classifySubagent = (s: Subagent, now: number): Subagent => s.status === 'working' && s.activityAt !== undefined && now - s.activityAt >= IDLE ? { ...s, status: 'stuck' } : s
+export function groupStatus(subagents: Subagent[]): Status {
+  return subagents.some(s => s.status === 'stuck') ? 'stuck' : subagents.some(s => s.status === 'working') ? 'working' : 'done'
+}
 export function classify(row: BoardRow, now: number): BoardRow {
+  const subagents = row.subagents?.map(s => classifySubagent(s, now))
+  if (subagents) row = { ...row, subagents }
+  if (row.group && subagents) return { ...row, status: groupStatus(subagents) }
   if (row.status !== 'working') return row
   const at = Math.max(row.progressAt, row.activityAt ?? 0)
   return { ...row, at, status: row.activityAt !== undefined && now - at >= IDLE ? 'stuck' : 'working' }
@@ -29,7 +41,8 @@ export function visibleRows(rows: BoardRow[], now: number, classifyActivity=true
 // 推送与缓存只带报告标题，正文点开时再向 worker 取，避免快照逼近 256KiB 推送上限。
 export const publicRows = (rows: BoardRow[]) => rows.map(r => r.report?.body ? { ...r, report: { subject: r.report.subject, url: r.report.url } } : r)
 export function counts(rows: BoardRow[]) {
-  return { working: rows.filter(r => r.status === 'working').length, stuck: rows.filter(r => r.status === 'stuck').length }
+  const all: { status: string }[] = rows.flatMap(r => [...(r.group ? [] : [r]), ...(r.subagents ?? [])])
+  return { working: all.filter(r => r.status === 'working').length, stuck: all.filter(r => r.status === 'stuck').length }
 }
 declare module 'orca' {
   interface PluginRequests {

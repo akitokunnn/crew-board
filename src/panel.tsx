@@ -1,5 +1,5 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, type BoardRow, type Snapshot } from './protocol'
+import { EMPTY, type BoardRow, type Snapshot, type Subagent } from './protocol'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
 const tr=(key:Parameters<typeof t>[0])=>t(key,language(env.locale))
@@ -71,6 +71,11 @@ export function rowTooltip(row:BoardRow){
   const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 本轮结束，在等协调 AI'),working:tr('● 进行中'),done:tr('✓ 已完成')}[row.status]
   return [meaning,row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
 }
+const subagentTone={working:'success',stuck:'danger',done:'neutral'} as const
+export function subagentText(s:Subagent,now=Date.now()){
+  const state=s.status==='working'?tr('在干'):s.status==='stuck'?tr('卡住'):''
+  return [`${s.depth>1?'└ ':''}${s.status==='done'?'✓':'●'} ${s.title}`,state,elapsed(s.startedAt,s.completedAt??now),formatTokens(s.tokens)].filter(Boolean).join(' · ')
+}
 function TaskRow({row}:{row:BoardRow}){
   const tooltip=rowTooltip(row)
   const highlighted=row.status==='stuck'||row.status==='waiting-person'
@@ -83,6 +88,7 @@ function TaskRow({row}:{row:BoardRow}){
     <Text muted size="xs">{metadata(row,read(clock))}</Text>
     {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&<Text muted size="xs">{tokens}</Text>}
     {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
+    {row.subagents?.map(s=><Text key={s.id} tone={subagentTone[s.status]} muted={s.status==='done'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
     {read(chosen)===row.id&&read(reportDetail)&&<Box border radius="md" padding="sm" gap="xs"><Row justify="between"><Heading level={3}>{tr('报告')}</Heading><Button variant="ghost" size="xs" onPress={()=>set(chosen,null)}>{tr('关闭')}</Button></Row>{read(reportDetail)?.subject&&<Text weight="semibold">{read(reportDetail)?.subject}</Text>}{read(reportDetail)?.body&&<Text>{read(reportDetail)?.body}</Text>}{read(reportDetail)?.path&&<Text muted size="xs">{tr('报告文件：')}{read(reportDetail)?.path}</Text>}</Box>}
   </Box>
 }

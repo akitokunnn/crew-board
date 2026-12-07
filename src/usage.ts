@@ -1,12 +1,20 @@
-import { stat,readFile } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
-import { DAY, type BoardRow } from './protocol'
+import { stat } from 'node:fs/promises'
+import { type BoardRow } from './protocol'
 import { readNewLines,type Cursor,type Provider } from './local-transcripts'
+import { attachSubagents } from './subagents'
 type Usage={tokens?:number;speed?:'fast'}
 type Entry={at:number;tokens:number;id?:string;fast?:boolean}
 type DispatchUsage={sessionId:string;baseline:number;entries:Entry[]}
-export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean}
-export const createUsageState=(child=false):Parsed=>({offset:0,mtime:0,dispatches:new Map(),entries:[],total:0,fast:false,child})
+/** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用。 */
+export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[]}
+export const createUsageState=(child=false):Parsed=>({offset:0,mtime:0,dispatches:new Map(),entries:[],total:0,fast:false,child,...(child?{pending:[]}:{})})
+function trackTools(result:Parsed,content:unknown){
+  if(!Array.isArray(content))return
+  for(const c of content){
+    if(c?.type==='tool_use'&&c.id)result.pending!.push(c.id)
+    if(c?.type==='tool_result')result.pending=result.pending!.filter(id=>id!==c.tool_use_id)
+  }
+}
 const ms=(s:unknown)=>typeof s==='string'?Date.parse(s):typeof s==='number'?s:NaN
 function dispatchMarker(text:string){
   if(!text.includes('You are working inside Orca')||!text.includes('Your task ID is:'))return
@@ -41,13 +49,14 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
     }
   }else{
     result.first=Math.min(result.first??at,at)
+    if(result.child){result.last=Math.max(result.last??at,at);trackTools(result,j.message?.content)}
     if(j.type!=='assistant')return
     const tokens=claudeTokens(j.message?.usage)
     if(j.message?.stop_reason==='end_turn')result.end=at
     if(j.effort)result.effort=j.effort
     if(tokens!==undefined&&j.message?.id){
       const e={at,tokens,id:j.message.id,fast:j.message.usage.speed==='fast'}
-      if(result.child)result.entries.push(e)
+      if(result.child)result.context=tokens
       else if(!j.isSidechain)current?.entries.push(e)
     }
   }
@@ -73,18 +82,7 @@ export function dispatchUsage(parsed:Parsed,row:BoardRow,provider:Provider):Usag
 type LocalSession={path:string;provider:Provider;usage:Parsed}
 type Workspace={id:string;path?:string;name?:string}
 export async function enrichUsage(rows:BoardRow[],sessions:LocalSession[],workspaces:Workspace[],now:number):Promise<BoardRow[]>{
-  const usageById=new Map<string,Usage>(),parents=new Map<string,Parsed>(),children:BoardRow[]=[]
-  for(const {usage:p,provider} of sessions){
-    if(provider==='claude'&&!p.child&&p.sessionId)parents.set(p.sessionId,p)
-    for(const row of rows){const usage=dispatchUsage(p,row,provider);if(usage.tokens!==undefined||usage.speed)usageById.set(row.id,usage)}
-  }
-  for(const {path,usage:p} of sessions){
-    if(!p.child||p.first===undefined||p.end===undefined||now-p.end>=DAY)continue
-    const parentId=basename(dirname(dirname(path)));if(p.sessionId!==parentId)continue
-    let m:any;try{m=JSON.parse(await readFile(path.replace(/\.jsonl$/,'.meta.json'),'utf8'))}catch{continue}
-    if(m.finished!==true||!m.description||!m.agentType)continue
-    const parent=parents.get(parentId),cwd=parent?.cwd??p.cwd,workspace=workspaces.find(w=>cwd&&w.path&&resolve(w.path).toLowerCase()===resolve(cwd).toLowerCase()),usage=summed(p.entries,p.end)
-    children.push({id:`subagent:${parentId}:${basename(path,'.jsonl')}.meta.json`,title:m.description,agent:`子代理 · ${m.agentType}`,model:m.pickedEffortModel??m.model??'',effort:p.effort??'',speed:usage.speed??'',tokens:usage.tokens,chatId:`subagent:${parentId}`,chat:parent?.title??workspace?.name??'本机 Claude Code',workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status:'done',note:'',startedAt:p.first,at:p.end,progressAt:p.end,completedAt:p.end})
-  }
-  return [...rows.map(r=>({...r,...(usageById.get(r.id)??{}),speed:usageById.get(r.id)?.speed??r.speed})),...children]
+  const usageById=new Map<string,Usage>()
+  for(const {usage:p,provider} of sessions)for(const row of rows){const usage=dispatchUsage(p,row,provider);if(usage.tokens!==undefined||usage.speed)usageById.set(row.id,usage)}
+  return attachSubagents(rows.map(r=>({...r,...(usageById.get(r.id)??{}),speed:usageById.get(r.id)?.speed??r.speed})),sessions,workspaces,now)
 }

@@ -101,3 +101,13 @@ test('已中止归入已完成，显示中止与接手者',()=>{
   assert.ok(panel.metadata(row).endsWith('已中止 · 已由 x_finish 接手'))
   assert.ok(panel.rowTooltip(row).startsWith('■ 已中止'))
 })
+test('子代理显示在所属任务下：在干/卡住/完成、用时与 tokens',async()=>{
+  const now=Date.now(),sub={type:'general-purpose',model:'claude-opus-5-5',depth:1}
+  const row={...fixture.rows[2],subagents:[{...sub,id:'a',title:'Timeline sheets 1-8',status:'done' as const,startedAt:now-300000,completedAt:now-180000,tokens:95497},{...sub,id:'b',title:'导出成片',status:'working' as const,startedAt:now-120000,tokens:61200},{...sub,id:'c',title:'没有动静',status:'stuck' as const,startedAt:now-1800000,depth:2}]}
+  assert.equal(panel.subagentText(row.subagents[0],now),'✓ Timeline sheets 1-8 · 2分 · 95.5k tokens')
+  assert.equal(panel.subagentText(row.subagents[1],now),'● 导出成片 · 在干 · 2分 · 61.2k tokens')
+  assert.equal(panel.subagentText(row.subagents[2],now),'└ ● 没有动静 · 卡住 · 30分')
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row]})}}),view=await mount(panel,{host,locale:"zh-CN"})
+  assert.ok(view.find({text:'Integration check'}));assert.ok(view.find({text:'✓ Timeline sheets 1-8 · 2分 · 95.5k tokens'}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
