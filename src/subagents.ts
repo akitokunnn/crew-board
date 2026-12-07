@@ -1,11 +1,14 @@
-import { readFile } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { t } from './i18n'
 import { DAY, groupStatus, type BoardRow, type Subagent } from './protocol'
+import type { Provider } from './local-transcripts'
 import type { Parsed } from './usage'
 
-type Session={path:string;usage:Parsed}
+type Session={path:string;provider:Provider;usage:Parsed}
 type Workspace={id:string;path?:string;name?:string}
+/** 会话标题：Claude Code 写在会话里，Codex 另记在 ~/.codex/session_index.jsonl。 */
+export type Titles=Map<string,string>
 export type SubagentMeta={description?:string;agentType?:string;model?:string;pickedEffortModel?:string;spawnDepth?:number;finished?:boolean}
 
 // Claude Code 把子代理记录写在 <会话>/subagents/agent-*.jsonl，旁边的 .meta.json 给名字、类型和是否已结束。
@@ -15,33 +18,58 @@ export function subagentOf(id:string,p:Parsed,m:SubagentMeta):Subagent|undefined
   return {id,title:m.description,type:m.agentType??'',model:m.pickedEffortModel??m.model??'',status:done?'done':'working',startedAt:p.first,
     completedAt:done?p.last:undefined,activityAt:done||p.pending?.length?undefined:p.last,tokens:p.context,depth:m.spawnDepth??1}
 }
+// Codex 子代理是独立的 rollout 会话；没有在跑的 turn 且至少结束过一次才算完成，被追加任务后重新算在干。
+export function codexSubagentOf(p:Parsed):Subagent|undefined{
+  const s=p.spawn;if(!s||!p.sessionId||p.first===undefined||p.last===undefined)return
+  const done=!p.turns?.length&&p.end!==undefined
+  return {id:`${s.root}:${p.sessionId}`,title:s.name||s.nickname||p.sessionId,type:[s.nickname,s.role].filter(Boolean).join(' · '),model:p.model??'',status:done?'done':'working',startedAt:p.first,
+    completedAt:done?p.end:undefined,activityAt:done||p.pending?.length?undefined:p.last,tokens:p.context,depth:s.depth}
+}
+async function claudeSubagent(path:string,p:Parsed):Promise<[string,Subagent]|undefined>{
+  const parentId=basename(dirname(dirname(path)));if(p.sessionId!==parentId)return
+  let meta:SubagentMeta;try{meta=JSON.parse(await readFile(path.replace(/\.jsonl$/,'.meta.json'),'utf8'))}catch{return}
+  const subagent=subagentOf(`${parentId}:${basename(path,'.jsonl')}`,p,meta);if(subagent)return [`claude:${parentId}`,subagent]
+}
 // 父会话是派活 worker 时挂到开始时间不晚于子代理的最近一次派活行；否则单独成一个会话行。
-function ownerRow(rows:BoardRow[],parent:Parsed|undefined,startedAt:number){
+function ownerRow(rows:BoardRow[],key:string,parent:Parsed|undefined,startedAt:number){
+  const launched=rows.find(r=>r.transcript===key);if(launched)return launched
   const owned=rows.filter(r=>parent?.dispatches.get(r.id)?.sessionId===r.sessionId).sort((a,b)=>b.startedAt-a.startedAt)
   return owned.find(r=>r.startedAt<=startedAt)??owned[0]
 }
-function sessionRow(id:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[]):BoardRow{
-  const cwd=parent?.cwd,workspace=workspaces.find(w=>cwd&&w.path&&resolve(w.path).toLowerCase()===resolve(cwd).toLowerCase())
+function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[],titles:Titles):BoardRow{
+  const [agent,id]=key.split(/:(.*)/),cwd=parent?.cwd,workspace=workspaces.find(w=>cwd&&w.path&&resolve(w.path).toLowerCase()===resolve(cwd).toLowerCase())
   const status=groupStatus(subagents),startedAt=Math.min(...subagents.map(s=>s.startedAt))
-  const at=Math.max(...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined
-  return {id:`session:${id}`,title:parent?.title??t('未命名会话'),agent:'claude',model:'',effort:'',speed:'',chatId:`session:${id}`,chat:parent?.title??workspace?.name??'Claude Code',
-    workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents}
+  const at=Math.max(...subagents.map(s=>s.completedAt??s.activityAt??s.startedAt)),completedAt=status==='done'?at:undefined,title=parent?.title??titles.get(key)
+  return {id:`session:${id}`,title:title??t('未命名会话'),agent,model:'',effort:'',speed:'',chatId:`session:${id}`,chat:title??workspace?.name??(agent==='codex'?'Codex':'Claude Code'),
+    workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents,transcript:key}
 }
-export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspaces:Workspace[],now:number):Promise<BoardRow[]>{
+export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspaces:Workspace[],now:number,titles:Titles=new Map()):Promise<BoardRow[]>{
   const parents=new Map<string,Parsed>(),bySession=new Map<string,Subagent[]>()
-  for(const {usage:p} of sessions)if(!p.child&&p.sessionId)parents.set(p.sessionId,p)
-  for(const {path,usage:p} of sessions){
+  for(const {provider,usage:p} of sessions)if(!p.child&&p.sessionId)parents.set(`${provider}:${p.sessionId}`,p)
+  for(const {path,provider,usage:p} of sessions){
     if(!p.child||p.last===undefined||now-p.last>=DAY)continue
-    const parentId=basename(dirname(dirname(path)));if(p.sessionId!==parentId)continue
-    let meta:SubagentMeta;try{meta=JSON.parse(await readFile(path.replace(/\.jsonl$/,'.meta.json'),'utf8'))}catch{continue}
-    const subagent=subagentOf(`${parentId}:${basename(path,'.jsonl')}`,p,meta);if(!subagent)continue
-    bySession.set(parentId,[...bySession.get(parentId)??[],subagent])
+    // Codex 的孙代理也记着根会话 session_id，直接挂到根会话所属的行。
+    const found=provider==='claude'?await claudeSubagent(path,p):p.spawn?[`codex:${p.spawn.root}`,codexSubagentOf(p)] as const:undefined
+    if(!found?.[1])continue
+    const [key,subagent]=found;bySession.set(key,[...bySession.get(key)??[],subagent])
   }
   const attached=new Map<string,Subagent[]>(),extra:BoardRow[]=[]
-  for(const [id,subagents] of bySession){
-    const parent=parents.get(id),orphans:Subagent[]=[]
-    for(const s of subagents.sort((a,b)=>a.startedAt-b.startedAt)){const owner=ownerRow(rows,parent,s.startedAt);if(owner)attached.set(owner.id,[...attached.get(owner.id)??[],s]);else orphans.push(s)}
-    if(orphans.length)extra.push(sessionRow(id,parent,orphans,workspaces))
+  for(const [key,subagents] of bySession){
+    const parent=parents.get(key),orphans:Subagent[]=[]
+    for(const s of subagents.sort((a,b)=>a.startedAt-b.startedAt)){const owner=ownerRow(rows,key,parent,s.startedAt);if(owner)attached.set(owner.id,[...attached.get(owner.id)??[],s]);else orphans.push(s)}
+    if(orphans.length)extra.push(sessionRow(key,parent,orphans,workspaces,titles))
   }
   return [...rows.map(r=>attached.has(r.id)?{...r,subagents:attached.get(r.id)}:r),...extra]
+}
+// Codex 桌面版把会话标题追加在 session_index.jsonl（同一会话改名会追加新行，取最后一条）；文件没变就沿用上次结果。
+export function createCodexTitles(home:string){
+  const path=join(home,'.codex','session_index.jsonl');let cached={mtime:-1,titles:new Map() as Titles}
+  return async():Promise<Titles>=>{
+    try{
+      const s=await stat(path);if(s.mtimeMs===cached.mtime)return cached.titles
+      const titles:Titles=new Map()
+      for(const line of (await readFile(path,'utf8')).split(/\r?\n/)){try{const j=JSON.parse(line);if(typeof j.id==='string'&&typeof j.thread_name==='string'&&j.thread_name.trim())titles.set(`codex:${j.id}`,j.thread_name.trim())}catch{/* 未写完的行 */}}
+      cached={mtime:s.mtimeMs,titles};return titles
+    }catch{return new Map()}
+  }
 }

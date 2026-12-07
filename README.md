@@ -4,7 +4,7 @@ An [Orca](https://github.com/stablyai/orca) sidebar panel that shows every agent
 
 - **Orca bot workers** started through Orca orchestration.
 - **Codex / Claude Code / Gemini CLI runs** started by the dispatch skill of [Crew-War](https://github.com/akitokunnn/Crew-War).
-- **Claude Code subagents** (started with the Agent tool), listed under the task that started them, or under their chat when that chat is not a dispatched task. Running ones count as working.
+- **Claude Code and Codex subagents** (Claude Code's Agent tool, Codex's spawned agents), listed under the task that started them, including Claude Code and Codex runs started by the Crew-War dispatch launcher, or under their chat when that chat is not a dispatched task. Running ones count as working.
 
 For each agent it shows the status (in progress, waiting for you, waiting for the coordinating AI, stuck, done, failed), how long it has been idle, the latest progress note, model and reasoning effort when there is real evidence for them, token usage, and the final report. Click a title to jump to its terminal or workspace; click **Report** to open the report file in Orca's editor or read it inline. A status bar item shows "N Working · N Stuck".
 
@@ -25,7 +25,7 @@ Crew runs as a `trusted-worker` plugin, because it needs to read local data that
 | Access | Why |
 | --- | --- |
 | Runs the local `orca` CLI | Read-only queries (`bot list`, `agent list`, `orchestration inbox`) to list workers, their status and reports. The only other calls are navigation you trigger by clicking (`terminal switch`, `plugin open`). |
-| Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. It reads incrementally by file offset and never stores conversation text. |
+| Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`, and Codex's chat titles in `~/.codex/session_index.jsonl`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. To tell which session a dispatch launcher started, it compares a digest of the brief with the session's first message. It reads incrementally by file offset and never stores conversation text. |
 | Watches Orca's orchestration database file for changes (`stat` only) | To refresh quickly when something changes instead of polling the CLI all the time. |
 | `workspace:read`, `agent:read` | List workspaces and agent activity. |
 | `workspace:write` | Only to open a workspace, focus a terminal or open a report file when you click. |
@@ -55,7 +55,7 @@ MIT
 
 ## 中文说明
 
-Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具开的子代理列在开它的任务下（不是派活的聊天则单独成一行），在跑的计入「在干」。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
+Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 

@@ -11,6 +11,8 @@ export type BoardRow = {
   /** 在干：最近一次动静；等待：进入等待的时刻。 */
   since?: number;
   subagents?: Subagent[];
+  /** 这一行对应的本机会话（"claude:<会话 ID>" 或 "codex:<thread ID>"），用于挂上它开的子代理。 */
+  transcript?: string;
   /** 不是派活、只承载子代理的会话行：状态由子代理决定，本身不计数。 */
   group?: boolean;
 }

@@ -2,17 +2,19 @@ import { stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { DAY, IDLE, type BoardRow } from './protocol'
-import { claudeTokens,createUsageState,ingestUsage,enrichUsage,type Parsed } from './usage'
+import { claudeTokens,createUsageState,ingestUsage,enrichUsage,promptKey,type Parsed } from './usage'
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { cacheGet,cacheSet,type CacheStore } from './cache'
 import { processCommandLines } from './processes'
+import { createCodexTitles } from './subagents'
 
 type Executor='codex'|'claude'|'gemini'
-export type Invocation={executor:Executor;title:string;model?:string;effort?:string;mode?:string;fast:boolean;workdir?:string;log?:string}
+export type Invocation={executor:Executor;title:string;model?:string;effort?:string;mode?:string;fast:boolean;workdir?:string;log?:string;brief?:string}
 type Run=Invocation&{id:string;identity:string;parent:string;provider:string;startedAt:number;completedAt?:number;exit?:number;commandKey?:string;endedAt?:number;detached?:boolean}
-type LogState={completed:boolean;failed?:boolean;tokens?:number;progress?:string;at:number;commandRunning?:boolean}
+/** session：执行方自己的会话 ID（Codex thread.started、Claude 结果 JSON 的 session_id）。 */
+type LogState={completed:boolean;failed?:boolean;tokens?:number;progress?:string;at:number;commandRunning?:boolean;session?:string}
 type CustomExec={key:string;runs:Invocation[];foreground:boolean;at:number}
 type Transcript=Cursor&{cwd?:string;calls:Map<string,Run[]>;sessionId:string;provider:Provider;usage:Parsed;custom:Map<string,CustomExec>;executed:Map<string,number>}
 const MAX_LOG=64*1024*1024
@@ -89,7 +91,7 @@ export function parseInvocations(command:string,cwd?:string):Invocation[] {
     const brief=task==='-'?undefined:absolute(task,cwd)
     const folder=task==='-'?absolute(flag('--out-dir')??'.',cwd):undefined
     const base=brief?join(dirname(brief),basename(brief,extname(brief))):folder&&name?join(folder,name):undefined
-    result.push({executor,title:task==='-'?(name?titleOf(name):'dispatch（stdin）'):titleOf(task),model:flag('--model'),effort:flag('--effort'),mode:flag('--mode')??'full',fast:args.includes('--fast'),workdir,log:base?`${base}_${executor}.log`:undefined})
+    result.push({executor,title:task==='-'?(name?titleOf(name):'dispatch（stdin）'):titleOf(task),model:flag('--model'),effort:flag('--effort'),mode:flag('--mode')??'full',fast:args.includes('--fast'),workdir,log:base?`${base}_${executor}.log`:undefined,brief})
   }
   return result
 }
@@ -114,6 +116,7 @@ export function parseDispatchLog(executor:Executor,raw:string,at:number):LogStat
     const commands=new Set<string>()
     for(const line of raw.split(/\r?\n/)){
       let j:any;try{j=JSON.parse(line)}catch{continue}
+      if(j.type==='thread.started'&&typeof j.thread_id==='string')result.session=j.thread_id
       if(j.type==='turn.completed'){
         const u=j.usage;const tokens=typeof u?.total_tokens==='number'?u.total_tokens:typeof u?.input_tokens==='number'&&typeof u?.output_tokens==='number'?u.input_tokens+u.output_tokens:undefined
         result={...result,completed:true,failed:false,tokens}
@@ -138,7 +141,7 @@ export function parseDispatchLog(executor:Executor,raw:string,at:number):LogStat
       if(complete){
         const modelTokens=Object.values(j.stats?.models??{}).map((m:any)=>m.tokens?.total)
         const tokens=typeof j.usage?.total_tokens==='number'?j.usage.total_tokens:executor==='claude'?claudeTokens(j.usage):modelTokens.length&&modelTokens.every(n=>typeof n==='number')?modelTokens.reduce((a,b)=>a+b,0):undefined
-        result={...result,completed:true,failed,tokens}
+        result={...result,completed:true,failed,tokens,session:typeof j.session_id==='string'?j.session_id:undefined}
       }
     }catch{/* JSON 还没有完整写入 */}
   }
@@ -255,9 +258,9 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 }
 // 游标与摘要只供重启后少读字节；storage 是一个整文件，活跃会话每轮都在长，最多每 saveMs 写一次。
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
-  const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home)
-  // v3：子代理记录新增活动与上下文字段，旧 v2 游标已越过这些行，换键重读并清掉旧键。
-  const shardCount=8,keyOf=(i:number)=>`board.local.v3.${i}`,staleKey=(i:number)=>`board.local.v2.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v1'
+  const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
+  // v4：新增 Codex 子代理与首条消息摘要，旧游标已越过这些行，换键重读并清掉旧键。
+  const shardCount=8,keyOf=(i:number)=>`board.local.v4.${i}`,staleKeys=(i:number)=>[`board.local.v2.${i}`,`board.local.v3.${i}`],saved=new Map<number,string>(),logKey='board.local.logs.v2'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
@@ -265,12 +268,24 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
   async function restore(store?:CacheStore){
     if(restored||!store)return;restored=true
     for(let i=0;i<shardCount;i++){
-      if(await cacheGet(store,staleKey(i)))await cacheSet(store,staleKey(i),null)
+      for(const stale of staleKeys(i))if(await cacheGet(store,stale))await cacheSet(store,stale,null)
       const entries=await cacheGet<[string,Stored][]>(store,keyOf(i));if(!entries)continue
       for(const [path,state] of entries)transcripts.set(path,hydrate(state))
       saved.set(i,JSON.stringify(entries))
     }
+    if(await cacheGet(store,'board.local.logs.v1'))await cacheSet(store,'board.local.logs.v1',null)
     const logEntries=await cacheGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(logEntries){for(const [path,entry] of logEntries)logs.set(path,entry);savedLogs=JSON.stringify(logEntries)}
+  }
+  // 启动器经 stdin 把任务书交给 claude -p，那次会话的首条用户消息就是任务书原文；结束前日志里还没有 session_id，
+  // 靠任务书内容、工作目录和开始时间认出它。
+  const briefs=new Map<string,{mtime:number;key:string}>()
+  async function launchedSession(r:Run){
+    if(r.executor!=='claude'||!r.brief)return
+    let key:string
+    try{const s=await stat(r.brief),cached=briefs.get(r.brief);if(cached?.mtime===s.mtimeMs)key=cached.key;else{key=promptKey(await readFile(r.brief,'utf8'));briefs.set(r.brief,{mtime:s.mtimeMs,key})}}catch{return}
+    const same=(a?:string,b?:string)=>!!a&&!!b&&resolve(a).toLowerCase()===resolve(b).toLowerCase()
+    return [...transcripts.values()].map(t=>t.usage).filter(u=>u.prompt===key&&u.sessionId&&u.first!==undefined&&u.first>=r.startedAt-60000&&(!r.workdir||same(u.cwd,r.workdir)))
+      .sort((a,b)=>a.first!-b.first!)[0]?.sessionId
   }
   let persistedAt=0
   async function persist(store?:CacheStore){
@@ -309,6 +324,7 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
       }
       // 启动器把最终回复写到 <brief>_last.md，结束后且确是本次写的才算报告。
       if(row.outcome!=='aborted'&&row.status==='done'&&r.log){const last=r.log.replace(/_(codex|claude|gemini)\.log$/i,'_last.md');try{if(last!==r.log&&(await stat(last)).mtimeMs>=r.startedAt)row.reportPath=last}catch{/* 没有最终回复 */}}
+      const session=log?.session??await launchedSession(r);if(session&&r.executor!=='gemini')row.transcript=`${r.executor}:${session}`
       rows.push(row);shown.push([r,row])
     }
     // 中止的派活若有同目录、同前缀（如 x_go → x_finish）的后续派活成功完成，标出接手者。
@@ -317,8 +333,9 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
       row.takenOverBy=shown.find(([s,other])=>other.outcome==='success'&&s.startedAt>r.startedAt&&s.log&&key(dirname(s.log))===dir&&(s.title===prefix||s.title.startsWith(prefix+'_')))?.[0].title
     }
     for(const path of logs.keys())if(!latest.has(key(path)))logs.delete(path)
-    const enriched=await enrichUsage(orcaRows,[...transcripts].map(([path,s])=>({path,provider:s.provider,usage:s.usage})),workspaces,now)
+    for(const path of briefs.keys())if(![...unique.values()].some(r=>r.brief===path))briefs.delete(path)
+    const enriched=await enrichUsage([...orcaRows,...rows],[...transcripts].map(([path,s])=>({path,provider:s.provider,usage:s.usage})),workspaces,now,await codexTitles())
     await persist(store)
-    return [...enriched,...rows]
+    return enriched
   }}
 }

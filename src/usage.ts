@@ -1,12 +1,15 @@
 import { stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { type BoardRow } from './protocol'
 import { readNewLines,type Cursor,type Provider } from './local-transcripts'
-import { attachSubagents } from './subagents'
+import { attachSubagents,type Titles } from './subagents'
 type Usage={tokens?:number;speed?:'fast'}
 type Entry={at:number;tokens:number;id?:string;fast?:boolean}
 type DispatchUsage={sessionId:string;baseline:number;entries:Entry[]}
-/** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用。 */
-export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[]}
+/** Codex 子代理的派生信息（来自其会话第一条 session_meta 的 thread_spawn）；from 之前是从父会话复制来的历史。 */
+export type Spawn={parent:string;root:string;depth:number;name:string;nickname?:string;role?:string;from:number}
+/** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用；Codex 子代理另有 spawn、在跑的 turns 和 model。prompt 是首条用户消息的摘要，用于认出启动器起的会话。 */
+export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[];prompt?:string;spawn?:Spawn;turns?:string[];model?:string}
 export const createUsageState=(child=false):Parsed=>({offset:0,mtime:0,dispatches:new Map(),entries:[],total:0,fast:false,child,...(child?{pending:[]}:{})})
 function trackTools(result:Parsed,content:unknown){
   if(!Array.isArray(content))return
@@ -15,6 +18,7 @@ function trackTools(result:Parsed,content:unknown){
     if(c?.type==='tool_result')result.pending=result.pending!.filter(id=>id!==c.tool_use_id)
   }
 }
+export const promptKey=(text:string)=>createHash('sha256').update(text.replace(/\r\n/g,'\n').trim()).digest('hex')
 const ms=(s:unknown)=>typeof s==='string'?Date.parse(s):typeof s==='number'?s:NaN
 function dispatchMarker(text:string){
   if(!text.includes('You are working inside Orca')||!text.includes('Your task ID is:'))return
@@ -26,7 +30,7 @@ export function claudeTokens(usage:any):number|undefined{
   return usage.input_tokens+usage.output_tokens+(usage.cache_creation_input_tokens??0)+(usage.cache_read_input_tokens??0)
 }
 export function ingestUsage(result:Parsed,line:string,provider:Provider){
-  if(provider==='codex'&&!/token_count|thread_settings_applied|Your Orca session ID is:/.test(line))return
+  if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":"session_meta"/.test(line))return
   if(provider==='claude'&&!/"type":"assistant"|"type":"attachment"|"type":"user"|"type":"custom-title"|"type":"ai-title"/.test(line))return
   let j:any;try{j=JSON.parse(line)}catch{return}
   if(provider==='claude'){
@@ -34,8 +38,13 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
     if(j.cwd)result.cwd=j.cwd
     if(j.type==='custom-title'&&j.customTitle)result.title=j.customTitle
     if(j.type==='ai-title'&&j.aiTitle&&!result.title)result.title=j.aiTitle
+    if(!result.child&&result.prompt===undefined&&j.type==='user'&&!j.isSidechain&&typeof j.message?.content==='string')result.prompt=promptKey(j.message.content)
   }
+  // 只认第一条 session_meta：子代理会话随后还会复制父会话的 session_meta 与历史。
+  if(provider==='codex'&&j.type==='session_meta'){if(result.sessionId===undefined)codexMeta(result,j.payload);return}
+  if(result.spawn&&typeof j.ordinal==='number'&&j.ordinal<result.spawn.from)return
   const at=ms(j.timestamp);if(!Number.isFinite(at))return
+  if(result.spawn){ingestCodexChild(result,j,at);return}
   const q=j.payload
   if((provider==='codex'&&j.type==='response_item'&&q?.type==='message'&&q.role==='user')||(provider==='claude'&&j.type==='user'&&!j.isSidechain)){
     const mark=dispatchMarker(line)
@@ -61,6 +70,29 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
     }
   }
 }
+function codexMeta(result:Parsed,p:any){
+  if(typeof p?.id!=='string')return
+  result.sessionId=p.id;if(typeof p.cwd==='string')result.cwd=p.cwd
+  const spawn=p.source?.subagent?.thread_spawn
+  if(typeof spawn?.parent_thread_id!=='string')return
+  const path=typeof spawn.agent_path==='string'?spawn.agent_path:''
+  result.spawn={parent:spawn.parent_thread_id,root:typeof p.session_id==='string'?p.session_id:spawn.parent_thread_id,depth:typeof spawn.depth==='number'?spawn.depth:1,
+    name:path.split('/').filter(Boolean).at(-1)??'',nickname:spawn.agent_nickname??undefined,role:spawn.agent_role??undefined,from:typeof p.subagent_history_start_ordinal==='number'?p.subagent_history_start_ordinal:0}
+  result.child=true;result.pending=[];result.turns=[]
+}
+// Codex 子代理：task_started/task_complete/turn_aborted 记在跑的 turn，token_count 的 last_token_usage 是最新上下文。
+function ingestCodexChild(result:Parsed,j:any,at:number){
+  const q=j.payload??{}
+  result.first=Math.min(result.first??at,at);result.last=Math.max(result.last??at,at)
+  if(q.type==='thread_settings_applied'&&typeof q.thread_settings?.model==='string')result.model=q.thread_settings.model
+  if(q.type==='task_started'&&q.turn_id)result.turns!.push(q.turn_id)
+  if((q.type==='task_complete'||q.type==='turn_aborted')&&q.turn_id){result.turns=result.turns!.filter(id=>id!==q.turn_id);result.end=at}
+  if(q.type==='token_count'&&typeof q.info?.last_token_usage?.total_tokens==='number')result.context=q.info.last_token_usage.total_tokens
+  if(j.type==='response_item'&&q.call_id){
+    if(q.type==='function_call'||q.type==='custom_tool_call')result.pending!.push(q.call_id)
+    if(q.type==='function_call_output'||q.type==='custom_tool_call_output')result.pending=result.pending!.filter(id=>id!==q.call_id)
+  }
+}
 // 独立解析入口供测试；生产入口与 dispatch 共用同一次 JSONL 增量扫描。
 export async function parseTranscript(path:string,provider:Provider,old?:Parsed):Promise<Parsed>{
   const s=await stat(path),p=old&&s.size>=old.offset?old:createUsageState(/[/\\]subagents[/\\]/.test(path))
@@ -81,8 +113,8 @@ export function dispatchUsage(parsed:Parsed,row:BoardRow,provider:Provider):Usag
 }
 type LocalSession={path:string;provider:Provider;usage:Parsed}
 type Workspace={id:string;path?:string;name?:string}
-export async function enrichUsage(rows:BoardRow[],sessions:LocalSession[],workspaces:Workspace[],now:number):Promise<BoardRow[]>{
+export async function enrichUsage(rows:BoardRow[],sessions:LocalSession[],workspaces:Workspace[],now:number,titles?:Titles):Promise<BoardRow[]>{
   const usageById=new Map<string,Usage>()
   for(const {usage:p,provider} of sessions)for(const row of rows){const usage=dispatchUsage(p,row,provider);if(usage.tokens!==undefined||usage.speed)usageById.set(row.id,usage)}
-  return attachSubagents(rows.map(r=>({...r,...(usageById.get(r.id)??{}),speed:usageById.get(r.id)?.speed??r.speed})),sessions,workspaces,now)
+  return attachSubagents(rows.map(r=>({...r,...(usageById.get(r.id)??{}),speed:usageById.get(r.id)?.speed??r.speed})),sessions,workspaces,now,titles)
 }

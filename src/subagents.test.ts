@@ -57,3 +57,56 @@ test('会话行的子代理都结束后进入已完成，完成时间取最后�
   const [row]=visibleRows([{...base,completedAt:now-5*MIN,subagents:[sub]}],now)
   assert.equal(row.status,'done');assert.deepEqual(counts([row]),{working:0,stuck:0})
 })
+
+const codexLine=(ordinal:number,at:number,type:string,payload:object)=>JSON.stringify({timestamp:new Date(at).toISOString(),ordinal,type,payload})
+const codexMarker='You are working inside Orca. Your task ID is: task_2 Your Orca session ID is: orca_session_id:orca-2 --dispatch-id ctx_cx'
+const spawned=(id:string,parent:string,depth:number,path:string,from:number)=>({id,session_id:'root',cwd:'C:/work',subagent_history_start_ordinal:from,source:{subagent:{thread_spawn:{parent_thread_id:parent,depth,agent_path:path,agent_nickname:'Planck',agent_role:null}}}})
+async function codexHome(){
+  const home=await mkdtemp(join(process.cwd(),'.orca','codex-subagents-fixture-')),day=join(home,'.codex','sessions','2026','12','07');await mkdir(day,{recursive:true})
+  const tokens=(ordinal:number,at:number,total:number,last:number)=>codexLine(ordinal,at,'event_msg',{type:'token_count',info:{total_token_usage:{total_tokens:total},last_token_usage:{total_tokens:last}}})
+  await writeFile(join(day,'rollout-root.jsonl'),[codexLine(0,now-40*MIN,'session_meta',{id:'root',cwd:'C:/work'}),codexLine(1,now-40*MIN,'response_item',{type:'message',role:'user',content:[{type:'input_text',text:codexMarker}]}),tokens(2,now-39*MIN,5000,5000)].join('\n')+'\n')
+  // 子代理会话先复制父会话的 session_meta 与历史（含派活前言和父会话 token），从第 3 条起才是它自己的记录。
+  await writeFile(join(day,'rollout-child.jsonl'),[codexLine(0,now-30*MIN,'session_meta',spawned('child','root',1,'/root/web_audit',3)),codexLine(1,now-30*MIN,'session_meta',{id:'root',cwd:'C:/work'}),
+    codexLine(2,now-30*MIN,'response_item',{type:'message',role:'user',content:[{type:'input_text',text:codexMarker}]}),
+    codexLine(3,now-30*MIN,'event_msg',{type:'thread_settings_applied',thread_settings:{model:'gpt-6.2-astra'}}),codexLine(4,now-30*MIN,'event_msg',{type:'task_started',turn_id:'t1'}),
+    tokens(5,now-25*MIN,99999,224998),codexLine(6,now-24*MIN,'event_msg',{type:'task_complete',turn_id:'t1'})].join('\n')+'\n')
+  await writeFile(join(day,'rollout-grand.jsonl'),[codexLine(0,now-20*MIN,'session_meta',spawned('grand','child',2,'/root/web_audit/deep_check',1)),codexLine(1,now-20*MIN,'event_msg',{type:'task_started',turn_id:'g1'}),
+    codexLine(2,now-19*MIN,'response_item',{type:'function_call',call_id:'c1',name:'shell'})].join('\n')+'\n')
+  await writeFile(join(day,'rollout-chat.jsonl'),[codexLine(0,now-10*MIN,'session_meta',{id:'chat',cwd:'C:/work'})].join('\n')+'\n')
+  await writeFile(join(home,'.codex','session_index.jsonl'),[{id:'chat',thread_name:'旧名字'},{id:'chat',thread_name:'评估单人绝本'}].map(x=>JSON.stringify(x)).join('\n')+'\n')
+  await writeFile(join(day,'rollout-chat-child.jsonl'),[codexLine(0,now-5*MIN,'session_meta',{...spawned('chatchild','chat',1,'/root/explore',0),session_id:'chat'}),codexLine(1,now-5*MIN,'event_msg',{type:'task_started',turn_id:'x'}),
+    codexLine(2,now-2*MIN,'event_msg',{type:'agent_message',message:'…'})].join('\n')+'\n')
+  return home
+}
+test('Codex 子代理挂在派活 worker 下：任务名、在跑与结束、最新上下文、孙代理归到根会话；复制来的父会话历史不计',async()=>{
+  const home=await codexHome()
+  try{
+    const row:BoardRow={...dispatchRow,id:'ctx_cx',sessionId:'orca-2',agent:'codex'}
+    const rows=await createDispatchReader(home).load(now,[],[row]),task=rows.find(r=>r.id==='ctx_cx')!
+    assert.equal(task.tokens,5000,'子代理会话里复制来的父会话 token 不能顶替父会话用量')
+    assert.deepEqual(task.subagents!.map(s=>[s.title,s.type,s.status,s.depth]),[['web_audit','Planck','done',1],['deep_check','Planck','working',2]])
+    const [child,grand]=task.subagents!
+    assert.equal(child.tokens,224998);assert.equal(child.model,'gpt-6.2-astra');assert.equal(child.startedAt,now-30*MIN);assert.equal(child.completedAt,now-24*MIN)
+    assert.equal(grand.activityAt,undefined,'工具调用还没结果，不判卡')
+    const chat=rows.find(r=>r.id==='session:chat')!
+    assert.equal(chat.agent,'codex');assert.equal(chat.group,true);assert.equal(chat.title,'评估单人绝本','Codex 会话标题取 session_index 里最后一次命名')
+assert.deepEqual(chat.subagents!.map(s=>[s.title,s.status]),[['explore','working']])
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('启动器起的 Claude 会话：运行中按任务书原文认出，结束后按日志 session_id，子代理挂在该派活行下',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','launched-fixture-'))
+  try{
+    const work=join(home,'wd'),brief=join(home,'拆分_任务书.md'),lead=join(home,'.claude','projects','lead'),exec=join(home,'.claude','projects','wd');await mkdir(work,{recursive:true});await mkdir(lead,{recursive:true});await mkdir(join(exec,'exec','subagents'),{recursive:true})
+    await writeFile(brief,'把解析器拆成三块。\r\n')
+    await writeFile(join(lead,'lead.jsonl'),JSON.stringify({type:'assistant',timestamp:new Date(now-10*MIN).toISOString(),sessionId:'lead',cwd:home,message:{content:[{type:'tool_use',name:'Bash',id:'b1',input:{command:`python run_claude.py --task "${brief}" --workdir "${work}"`}}]}})+'\n')
+    await writeFile(join(exec,'exec.jsonl'),JSON.stringify({type:'user',sessionId:'exec',cwd:work,timestamp:new Date(now-9*MIN).toISOString(),message:{role:'user',content:'把解析器拆成三块。'}})+'\n')
+    await subagent(join(exec,'exec','subagents'),'agent-a',[reply('exec',now-8*MIN,'m1',8000)],{description:'读 tokenizer',agentType:'Explore',spawnDepth:1})
+    const first=await createDispatchReader(home).load(now,[])
+    const task=first.find(r=>r.title==='拆分')!
+    assert.equal(task.transcript,'claude:exec');assert.deepEqual(task.subagents!.map(s=>s.title),['读 tokenizer']);assert.equal(first.some(r=>r.id==='session:exec'),false)
+    // 任务书之后被改写也不影响：结束后日志给出 session_id。
+    await writeFile(brief,'改过的任务书');await writeFile(join(home,'拆分_任务书_claude.log'),JSON.stringify({type:'result',is_error:false,result:'ok',session_id:'exec'}))
+    const done=(await createDispatchReader(home).load(now,[])).find(r=>r.title==='拆分')!
+    assert.equal(done.status,'done');assert.deepEqual(done.subagents!.map(s=>s.title),['读 tokenizer'])
+  }finally{await rm(home,{recursive:true,force:true})}
+})

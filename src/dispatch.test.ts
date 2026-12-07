@@ -105,7 +105,7 @@ test('重启 reader 从 storage 恢复文件偏移与 tokens/外派结果，只�
     await writeFile(path,prompt+count(100)+call+'x'.repeat(1024*1024)+'\n');await writeFile(log,'{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}\n')
     const values=new Map<string,any>(),store={get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}}
     const row={id:'ctx_cache',sessionId:'s',agent:'codex',title:'缓存',model:'',effort:'',speed:'',chatId:'',chat:'',workspace:'',branch:'',status:'working' as const,note:'',startedAt:now-2000,at:now-2000,progressAt:now-2000}
-    const first=createDispatchReader(home),firstRows=await first.load(now,[],[row],store);assert.equal(firstRows[0].tokens,100);assert.equal(firstRows[1].tokens,7);assert.ok(values.get('board.local.logs.v1')?.length)
+    const first=createDispatchReader(home),firstRows=await first.load(now,[],[row],store);assert.equal(firstRows[0].tokens,100);assert.equal(firstRows[1].tokens,7);assert.ok(values.get('board.local.logs.v2')?.length)
     // 抹掉已读过的派活标记（字节数不变）：若重启后从头重读就找不到派活、拿不到 tokens。
     await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+count(100)+call+'x'.repeat(1024*1024)+'\n');await appendFile(path,count(150));const restarted=createDispatchReader(home),restartedRows=await restarted.load(now,[],[row],store);assert.equal(restartedRows[0].tokens,150);assert.equal(restartedRows[1].tokens,7)
   }finally{await rm(home,{recursive:true,force:true})}
