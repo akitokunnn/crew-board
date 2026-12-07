@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "crew-board",
   "name": "Crew Board",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "See every agent you dispatched from Orca at a glance: Orca bot workers and Crew-War dispatches (read-only). / 一眼看清所有派出去的 agent：Orca bot worker 与 Crew-War 外派（只读）。",
   "license": "MIT",
   "engines": { "orca": ">=1.4.290" },
