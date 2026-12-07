@@ -11,7 +11,7 @@ const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:st
 const clock=atom('board.clock',Date.now())
 const tone={stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success',done:'success'} as const
 const icon={stuck:'●', 'waiting-person':'●','waiting-coordinator':'●',working:'●',done:'✓'}
-const stateLabel=(row:BoardRow)=>row.status==='done'?'':row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
+const stateLabel=(row:BoardRow)=>row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   const timer=setInterval(()=>set(clock,Date.now()),60000)
@@ -68,7 +68,7 @@ export function formatTokens(tokens?:number){
   return `${tokens>=999_950?(tokens/1_000_000).toFixed(2)+'m':tokens>=1000?(tokens/1000).toFixed(1)+'k':tokens} ${"tokens"}`
 }
 export function rowTooltip(row:BoardRow){
-  const meaning=row.outcome==='failed'?tr('× 已失败'):{stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 本轮结束，在等协调 AI'),working:tr('● 进行中'),done:tr('✓ 已完成')}[row.status]
+  const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 本轮结束，在等协调 AI'),working:tr('● 进行中'),done:tr('✓ 已完成')}[row.status]
   return [meaning,row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
 }
 function TaskRow({row}:{row:BoardRow}){
@@ -77,7 +77,7 @@ function TaskRow({row}:{row:BoardRow}){
   const hasReport=row.status==='done'&&(!!row.report||!!row.reportPath),tokens=formatTokens(row.tokens)
   return <Box border={highlighted?tone[row.status]:false} background={highlighted?tone[row.status]:'none'} radius="sm" padding="xs" gap="none">
     <Row align="center" gap="xs">
-      <Text tone={row.outcome==='failed'?'danger':tone[row.status]} muted={row.status==='waiting-coordinator'} weight="semibold" size="sm">{row.outcome==='failed'?'×':icon[row.status]}</Text>
+      <Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':tone[row.status]} muted={row.status==='waiting-coordinator'} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text>
       <Box grow minWidth={0}><Row align="center" gap="none"><Button variant="ghost" size="xs" tooltip={tooltip} onPress={()=>openRow(row)}>{compactTitle(row.title)}</Button></Row></Box>
     </Row>
     <Text muted size="xs">{metadata(row,read(clock))}</Text>

@@ -5,7 +5,7 @@ export type BoardRow = {
   chatId: string; chat: string; workspace: string; branch: string;
   workspaceId?: string; terminalId?: string; sessionId?: string; paneKey?: string; terminalHandle?: string;
   status: Status; note: string; startedAt:number; at: number; progressAt: number; activityAt?: number;
-  completedAt?: number; durationKnown?:boolean; report?: Report; reportPath?: string; outcome?:'success'|'failed'; progress?:string;
+  completedAt?: number; durationKnown?:boolean; report?: Report; reportPath?: string; outcome?:'success'|'failed'|'aborted'; takenOverBy?:string; progress?:string;
   /** 在干：最近一次动静；等待：进入等待的时刻。 */
   since?: number;
 }

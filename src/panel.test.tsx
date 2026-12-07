@@ -96,3 +96,8 @@ test('报告打不开时面板显示原因，不静默',async()=>{
   assert.ok(view.find({text:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'}))
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
+test('已中止归入已完成，显示中止与接手者',()=>{
+  const row={...fixture.rows[4],agent:'dispatch·codex',outcome:'aborted' as const,takenOverBy:'x_finish',model:'',effort:'',speed:''}
+  assert.ok(panel.metadata(row).endsWith('已中止 · 已由 x_finish 接手'))
+  assert.ok(panel.rowTooltip(row).startsWith('■ 已中止'))
+})

@@ -110,3 +110,38 @@ test('重启 reader 从 storage 恢复文件偏移与 tokens/外派结果，只�
     await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+count(100)+call+'x'.repeat(1024*1024)+'\n');await appendFile(path,count(150));const restarted=createDispatchReader(home),restartedRows=await restarted.load(now,[],[row],store);assert.equal(restartedRows[0].tokens,150);assert.equal(restartedRows[1].tokens,7)
   }finally{await rm(home,{recursive:true,force:true})}
 })
+test('无最终结果但启动进程已结束：后台被杀/前台返回判已中止，标出同前缀后续接手；脱离 shell 的不算',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','aborted-fixture-'))
+  try{
+    const dir=join(home,'.claude','projects','test');await mkdir(dir,{recursive:true})
+    const line=(type:string,content:unknown,at:number)=>JSON.stringify({type,timestamp:new Date(at).toISOString(),sessionId:'p',cwd:home,message:{content}})
+    const call=(id:string,command:string,at:number)=>line('assistant',[{type:'tool_use',name:'Bash',id,input:{command,run_in_background:true}}],at)
+    const result=(id:string,text:string,at:number)=>line('user',[{type:'tool_result',tool_use_id:id,content:text}],at)
+    const notice=(id:string,at:number)=>line('user',`<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>killed</status>\n</task-notification>`,at)
+    const task=(name:string)=>`python run_codex.py --task "${join(home,name+'.md')}"`
+    await writeFile(join(dir,'p.jsonl'),[
+      call('go',task('r4_go'),now-7200000),result('go','Command running in background with ID: b1. Output is being written to: x',now-7200000),
+      call('fg',task('前台'),now-7000000),result('fg','Exit code 1\nTraceback',now-6900000),
+      call('bg',`nohup ${task('脱离')} &`,now-60000),result('bg','Command running in background with ID: b2.',now-60000),notice('bg',now-50000),
+      notice('go',now-3600000),call('finish',task('r4_finish'),now-3000000),
+    ].join('\n')+'\n')
+    await writeFile(join(home,'r4_go_codex.log'),'{"type":"item.started","item":{"id":"c","type":"command_execution"}}\n');await writeFile(join(home,'r4_go_last.md'),'')
+    await writeFile(join(home,'r4_finish_codex.log'),'{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n')
+    const rows=await createDispatchReader(home,undefined,async()=>{throw new Error('有记录信号时不该查进程')}).load(now,[])
+    const go=rows.find(r=>r.title==='r4_go')!
+    assert.equal(go.status,'done');assert.equal(go.outcome,'aborted');assert.equal(go.completedAt,now-3600000);assert.equal(go.takenOverBy,'r4_finish');assert.equal(go.reportPath,undefined)
+    assert.equal(rows.find(r=>r.title==='前台')?.outcome,'aborted');assert.equal(rows.find(r=>r.title==='前台')?.takenOverBy,undefined)
+    assert.equal(rows.find(r=>r.title==='脱离')?.status,'working');assert.equal(rows.find(r=>r.title==='r4_finish')?.outcome,'success')
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('记录里没有结束信号的卡住派活才查进程：命令行里已无任务名判已中止',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','process-fixture-'))
+  try{
+    const dir=join(home,'.claude','projects','test');await mkdir(dir,{recursive:true})
+    await writeFile(join(dir,'p.jsonl'),JSON.stringify({type:'assistant',timestamp:new Date(now-3600000).toISOString(),sessionId:'p',cwd:home,message:{content:[{type:'tool_use',name:'Bash',id:'x',input:{command:`python run_codex.py --task "${join(home,'Crash_Job.md')}"`}}]}})+'\n')
+    const load=(list:string|undefined)=>createDispatchReader(home,undefined,async()=>list).load(now,[])
+    assert.equal((await load('python C:/x/run_codex.py --task C:/y/crash_job.md'))[0].status,'stuck')
+    assert.equal((await load(undefined))[0].status,'stuck')
+    const gone=(await load('explorer.exe'))[0];assert.equal(gone.outcome,'aborted');assert.equal(gone.status,'done')
+  }finally{await rm(home,{recursive:true,force:true})}
+})

@@ -23,7 +23,7 @@ export function createWorker(source:Source,options:WorkerOptions={}){
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
-      const structureOf=(rows:BoardRow[])=>JSON.stringify(rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title]))
+      const structureOf=(rows:BoardRow[])=>JSON.stringify(rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy]))
       const restored=(async()=>{
         const cached=await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
         if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}

@@ -7,10 +7,11 @@ import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } fr
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { cacheGet,cacheSet,type CacheStore } from './cache'
+import { processCommandLines } from './processes'
 
 type Executor='codex'|'claude'|'gemini'
 export type Invocation={executor:Executor;title:string;model?:string;effort?:string;mode?:string;fast:boolean;workdir?:string;log?:string}
-type Run=Invocation&{id:string;identity:string;parent:string;provider:string;startedAt:number;completedAt?:number;exit?:number;commandKey?:string}
+type Run=Invocation&{id:string;identity:string;parent:string;provider:string;startedAt:number;completedAt?:number;exit?:number;commandKey?:string;endedAt?:number;detached?:boolean}
 type LogState={completed:boolean;failed?:boolean;tokens?:number;progress?:string;at:number;commandRunning?:boolean}
 type CustomExec={key:string;runs:Invocation[];foreground:boolean;at:number}
 type Transcript=Cursor&{cwd?:string;calls:Map<string,Run[]>;sessionId:string;provider:Provider;usage:Parsed;custom:Map<string,CustomExec>;executed:Map<string,number>}
@@ -168,8 +169,12 @@ function applyExecution(runs:Run[],isForeground:boolean,output:string,at:number,
     runs[0].exit=exit;runs[0].completedAt=at
   }
 }
+// 启动命令所在进程已退出（结果另由日志/exit 判定）。
+const ended=(runs:Run[]|undefined,at:number)=>{for(const r of runs??[])if(r.completedAt===undefined&&!r.detached)r.endedAt=at}
+// 脱离 shell 启动的派活比 shell 活得久，shell 结束不代表它结束。
+const detaches=(tool:string,cmd:string)=>/(nohup|setsid|start-process|start-job)/i.test(cmd)||/^bash$/i.test(tool)&&/(?<![&>|])&(?![&>])/.test(withoutTextBodies(cmd))
 function ingest(state:Transcript,line:string,now:number){
-  if(!/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|session_meta|turn_context/.test(line))return
+  if(!/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|task-notification|session_meta|turn_context/.test(line))return
   let j:any;try{j=JSON.parse(line)}catch{return}
   const at=Date.parse(j.timestamp??'');if(!Number.isFinite(at))return
   const addParsed=(id:string,invocations:Invocation[],key:string,startedAt=at)=>{
@@ -215,10 +220,19 @@ function ingest(state:Transcript,line:string,now:number){
   }else{
     if(typeof j.cwd==='string')state.cwd=j.cwd
     if(j.sessionId)state.sessionId=j.sessionId
-    const content=j.message?.content;if(!Array.isArray(content))return
+    const content=j.message?.content
+    // 后台命令无论完成、失败还是被杀（如超出后台时限），Claude Code 都会写一条 task-notification。
+    const notice=j.type==='user'&&resultText(content).match(/<task-notification>[\s\S]*?<tool-use-id>([^<]+)<\/tool-use-id>[\s\S]*?<status>\w+<\/status>/)
+    if(notice)ended(state.calls.get(notice[1]),at)
+    if(!Array.isArray(content))return
     for(const c of content){
-      if(j.type==='assistant'&&c.type==='tool_use'&&/^(Bash|PowerShell)$/i.test(c.name))add(c.id,c.input?.command,j.cwd)
-      if(j.type==='user'&&c.type==='tool_result'&&state.calls.has(c.tool_use_id))applyResult(state.calls.get(c.tool_use_id)!,resultText(c.content),at)
+      if(j.type==='assistant'&&c.type==='tool_use'&&/^(Bash|PowerShell)$/i.test(c.name)){add(c.id,c.input?.command,j.cwd);if(detaches(c.name,c.input?.command??''))for(const r of state.calls.get(c.id)??[])r.detached=true}
+      if(j.type==='user'&&c.type==='tool_result'&&state.calls.has(c.tool_use_id)){
+        const runs=state.calls.get(c.tool_use_id)!,text=resultText(c.content)
+        applyResult(runs,text,at)
+        // 前台命令的结果返回即进程结束；转入后台的只回一个 ID，要等 task-notification。
+        if(!/^Command .*background.*ID: \w+/.test(text))ended(runs,at)
+      }
     }
   }
 }
@@ -232,16 +246,17 @@ export async function scanTranscript(path:string,provider:Provider,now:number,ol
   return state
 }
 export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId?:string):BoardRow {
-  const end=run.completedAt??(log?.completed?log.at:undefined),failed=run.exit!==undefined?run.exit!==0:log?.failed===true
+  const result=run.completedAt??(log?.completed?log.at:undefined),aborted=result===undefined&&run.endedAt!==undefined
+  const end=result??run.endedAt,failed=run.exit!==undefined?run.exit!==0:log?.failed===true
   const at=log?.at??run.startedAt,limit=run.executor==='codex'&&!log?.commandRunning?IDLE:3*60*60*1000
   const status=end!==undefined?'done':now-at>=limit?'stuck':'working'
   const progress=status==='stuck'?['可能已中断',log?.progress].filter(Boolean).join(' · '):status==='working'?log?.progress:undefined
-  return {id:run.id,title:run.title,agent:`dispatch·${run.executor}`,model:run.model??'',effort:run.effort??'',speed:run.fast?'fast':'',tokens:log?.tokens,chatId:`dispatch:${run.parent}`,chat:`dispatch · ${run.provider}`,workspace:run.workdir??'',branch:'',workspaceId,status,outcome:end!==undefined?(failed?'failed':'success'):undefined,progress,note:[`模式：${run.mode??''}`,run.log&&`日志：${run.log}`,progress].filter(Boolean).join('\n'),startedAt:run.startedAt,completedAt:end,at:end??at,progressAt:at,since:end===undefined?at:undefined}
+  return {id:run.id,title:run.title,agent:`dispatch·${run.executor}`,model:run.model??'',effort:run.effort??'',speed:run.fast?'fast':'',tokens:log?.tokens,chatId:`dispatch:${run.parent}`,chat:`dispatch · ${run.provider}`,workspace:run.workdir??'',branch:'',workspaceId,status,outcome:aborted?'aborted':end!==undefined?(failed?'failed':'success'):undefined,progress,note:[`模式：${run.mode??''}`,run.log&&`日志：${run.log}`,progress].filter(Boolean).join('\n'),startedAt:run.startedAt,completedAt:end,at:end??at,progressAt:at,since:end===undefined?at:undefined}
 }
 // 游标与摘要只供重启后少读字节；storage 是一个整文件，活跃会话每轮都在长，最多每 saveMs 写一次。
-export function createDispatchReader(home=homedir(),saveMs=5*60000){
+export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home)
-  const shardCount=8,keyOf=(i:number)=>`board.local.v1.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v1'
+  const shardCount=8,keyOf=(i:number)=>`board.local.v2.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v1'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
@@ -274,7 +289,7 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000){
     const unique=new Map<string,Run>(),latest=new Map<string,Run>(),key=(path:string)=>process.platform==='win32'?path.toLowerCase():path
     for(const r of runs){const old=unique.get(r.identity);if(!old||old.completedAt===undefined&&r.completedAt!==undefined)unique.set(r.identity,r)}
     for(const r of unique.values())if(r.log&&(!latest.has(key(r.log))||latest.get(key(r.log))!.startedAt<r.startedAt))latest.set(key(r.log),r)
-    const rows:BoardRow[]=[]
+    const rows:BoardRow[]=[],shown:[Run,BoardRow][]=[];let processes:Promise<string|undefined>|undefined
     for(const r of unique.values()){
       // 同一 log 被重派覆盖，未能独立结算的旧行不显示；无日志路径又无退出证据也不判卡。
       if(r.completedAt===undefined&&(!r.log||latest.get(key(r.log))!==r))continue
@@ -284,10 +299,20 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000){
         try{const err=await stat(r.log.replace(/\.log$/,'.err.log'));if(err.mtimeMs>=r.startedAt&&!log?.completed)log={...log,completed:false,at:Math.max(log?.at??r.startedAt,err.mtimeMs)}}catch{/* 无 stderr 活动 */}
       }
       const workspace=workspaces.find(w=>w.path&&r.workdir&&resolve(w.path).toLowerCase()===resolve(r.workdir).toLowerCase())
-      const row=rowFromRun(r,log,now,workspace?.id)
+      let row=rowFromRun(r,log,now,workspace?.id)
+      // 记录里没有结束信号（会话崩溃、外部强杀）时才查进程：命令行里已没有这个任务名即视为已退出。
+      if(row.status==='stuck'&&r.log){
+        const name=basename(r.log).replace(/_(codex|claude|gemini)\.log$/i,'').toLowerCase(),list=await (processes??=listProcesses())
+        if(list!==undefined&&!list.toLowerCase().includes(name)){r.endedAt=row.progressAt;row=rowFromRun(r,log,now,workspace?.id)}
+      }
       // 启动器把最终回复写到 <brief>_last.md，结束后且确是本次写的才算报告。
-      if(row.status==='done'&&r.log){const last=r.log.replace(/_(codex|claude|gemini)\.log$/i,'_last.md');try{if(last!==r.log&&(await stat(last)).mtimeMs>=r.startedAt)row.reportPath=last}catch{/* 没有最终回复 */}}
-      rows.push(row)
+      if(row.outcome!=='aborted'&&row.status==='done'&&r.log){const last=r.log.replace(/_(codex|claude|gemini)\.log$/i,'_last.md');try{if(last!==r.log&&(await stat(last)).mtimeMs>=r.startedAt)row.reportPath=last}catch{/* 没有最终回复 */}}
+      rows.push(row);shown.push([r,row])
+    }
+    // 中止的派活若有同目录、同前缀（如 x_go → x_finish）的后续派活成功完成，标出接手者。
+    for(const [r,row] of shown)if(row.outcome==='aborted'&&r.log){
+      const prefix=r.title.replace(/_[^_]+$/,''),dir=key(dirname(r.log))
+      row.takenOverBy=shown.find(([s,other])=>other.outcome==='success'&&s.startedAt>r.startedAt&&s.log&&key(dirname(s.log))===dir&&(s.title===prefix||s.title.startsWith(prefix+'_')))?.[0].title
     }
     for(const path of logs.keys())if(!latest.has(key(path)))logs.delete(path)
     const enriched=await enrichUsage(orcaRows,[...transcripts].map(([path,s])=>({path,provider:s.provider,usage:s.usage})),workspaces,now)
