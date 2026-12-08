@@ -46,9 +46,11 @@ export function classify(row: BoardRow, now: number): BoardRow {
   const at = Math.max(row.progressAt, row.activityAt ?? 0)
   return { ...row, at, status: row.activityAt !== undefined && now - at >= IDLE ? 'stuck' : 'working' }
 }
+// 行已结束但还有子代理在跑（如派活收尾后后台子代理仍在干），仍算进行中。
+export const running = (row: BoardRow) => row.status !== 'done' || !!row.subagents?.some(s => s.status !== 'done')
 export function visibleRows(rows: BoardRow[], now: number, classifyActivity=true) {
   const order: Record<Status, number> = { stuck:0,'waiting-person':1,'waiting-coordinator':2,working:3,done:4 }
-  return rows.map(row => classifyActivity?classify(row, now):row).filter(row => row.status !== 'done' || (row.completedAt !== undefined && now - row.completedAt < DAY))
+  return rows.map(row => classifyActivity?classify(row, now):row).filter(row => running(row) || (row.completedAt !== undefined && now - row.completedAt < DAY))
     .sort((a,b) => order[a.status] - order[b.status] || (a.status === 'stuck' ? a.at - b.at : b.at - a.at))
 }
 // 推送与缓存只带报告标题，正文点开时再向 worker 取，避免快照逼近 256KiB 推送上限。

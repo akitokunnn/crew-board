@@ -1,4 +1,4 @@
-import type { BoardRow, War } from './protocol'
+import { running, type BoardRow, type War } from './protocol'
 
 // Crew-War 的 war 标记：war-room 开局时领头写进 war.md，并原样放在这个 war 每份任务书的第一行。
 // 只认整行、固定格式的 `War: <YYYYMMDD>-<HHMM>-<slug> <名字>`，不按名字或目录猜。
@@ -25,6 +25,6 @@ export function warGroups(rows:BoardRow[]):WarGroup[]{
   for(const row of rows)if(row.war){const g=groups.get(row.war.id)??{war:row.war,rows:[],active:false};g.rows.push(row);groups.set(row.war.id,g)}
   return [...groups.values()].map(g=>{
     const members=g.rows.filter(r=>!r.lead),rows=[...g.rows.filter(r=>r.lead),...members]
-    return {...g,rows,active:!members.length||members.some(r=>r.status!=='done')}
+    return {...g,rows,active:!members.length||members.some(running)}
   })
 }

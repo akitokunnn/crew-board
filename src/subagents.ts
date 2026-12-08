@@ -30,11 +30,12 @@ async function claudeSubagent(path:string,p:Parsed):Promise<[string,Subagent]|un
   let meta:SubagentMeta;try{meta=JSON.parse(await readFile(path.replace(/\.jsonl$/,'.meta.json'),'utf8'))}catch{return}
   const subagent=subagentOf(`${parentId}:${basename(path,'.jsonl')}`,p,meta);if(subagent)return [`claude:${parentId}`,subagent]
 }
-// 父会话是派活 worker 时挂到开始时间不晚于子代理的最近一次派活行；否则单独成一个会话行。
+// 父会话是派活 worker 时挂到子代理开始时间落在其起止区间内的那次派活；落不进任何一次就不挂（单独成会话行）。
+// 必须确有这次派活的记录：外派行没有 sessionId，不能让 undefined===undefined 把它们都当成本会话的派活。
 function ownerRow(rows:BoardRow[],key:string,parent:Parsed|undefined,startedAt:number){
   const launched=rows.find(r=>r.transcript===key);if(launched)return launched
-  const owned=rows.filter(r=>parent?.dispatches.get(r.id)?.sessionId===r.sessionId).sort((a,b)=>b.startedAt-a.startedAt)
-  return owned.find(r=>r.startedAt<=startedAt)??owned[0]
+  const owned=rows.filter(r=>{const d=parent?.dispatches.get(r.id);return !!d&&d.sessionId===r.sessionId}).sort((a,b)=>b.startedAt-a.startedAt)
+  return owned.find(r=>r.startedAt<=startedAt&&(r.completedAt===undefined||startedAt<=r.completedAt))
 }
 // 会话行：不是派活、只承载子代理的聊天；或宣布开 war 的领头会话（可能还没有子代理）。
 function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],workspaces:Workspace[],titles:Titles,now:number):BoardRow{
@@ -44,6 +45,12 @@ function sessionRow(key:string,parent:Parsed|undefined,subagents:Subagent[],work
   const war=parent?.war?{war:parent.war}:parent?.declared?{war:parent.declared,lead:true}:{}
   return {id:`session:${id}`,title:title??t('未命名会话'),agent,model:'',effort:'',speed:'',chatId:`session:${id}`,chat:title??workspace?.name??(agent==='codex'?'Codex':'Claude Code'),
     workspace:workspace?.name??'',branch:'',workspaceId:workspace?.id,status,note:'',startedAt,at,progressAt:at,completedAt,group:true,subagents,transcript:key,...war}
+}
+// 连父会话记录都找不到、判断不出归属的子代理：自己单独成一行，不挂任何父级。
+function subagentRow(key:string,s:Subagent):BoardRow{
+  const agent=s.type.replace(/-/g,' ').replace(/^./,c=>c.toUpperCase())||(key.startsWith('codex:')?'Codex':'Claude Code')
+  return {id:`subagent:${s.id}`,title:s.title,agent,model:s.model,effort:'',speed:'',tokens:s.tokens,chatId:'',chat:'',workspace:'',branch:'',status:s.status==='done'?'done':'working',note:'',
+    startedAt:s.startedAt,at:s.completedAt??s.activityAt??s.startedAt,progressAt:s.startedAt,activityAt:s.activityAt,completedAt:s.completedAt}
 }
 export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspaces:Workspace[],now:number,titles:Titles=new Map()):Promise<BoardRow[]>{
   const parents=new Map<string,Parsed>(),bySession=new Map<string,Subagent[]>()
@@ -59,7 +66,7 @@ export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspa
   for(const [key,subagents] of bySession){
     const parent=parents.get(key),orphans:Subagent[]=[]
     for(const s of subagents.sort((a,b)=>a.startedAt-b.startedAt)){const owner=ownerRow(rows,key,parent,s.startedAt);if(owner)attached.set(owner.id,[...attached.get(owner.id)??[],s]);else orphans.push(s)}
-    if(orphans.length)extra.push(sessionRow(key,parent,orphans,workspaces,titles,now))
+    if(!parent)extra.push(...orphans.map(s=>subagentRow(key,s)));else if(orphans.length)extra.push(sessionRow(key,parent,orphans,workspaces,titles,now))
   }
   // 领头不是派活，没有子代理时也要在它的 War Room 里占一行。
   const linked=new Set([...rows,...extra].map(r=>r.transcript))

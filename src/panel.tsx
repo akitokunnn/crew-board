@@ -1,5 +1,5 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, type BoardRow, type HostMode, type Snapshot, type Subagent } from './protocol'
+import { EMPTY, counts, running, type BoardRow, type HostMode, type Snapshot, type Subagent } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
@@ -116,7 +116,7 @@ function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:n
 export default function Panel(){
   const data=read(snapshot),options=[{value:'*',label:tr('全部聊天')},...Array.from(new Map(data.rows.filter(r=>r.chatId&&r.chat).map(r=>[r.chatId,r.chat])).entries(),([value,label])=>({value,label}))]
   const filter=options.some(o=>o.value===read(chat))?read(chat):'*'
-  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),plain=rows.filter(r=>!r.war),active=plain.filter(r=>r.status!=='done'),completed=plain.filter(r=>r.status==='done')
+  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),plain=rows.filter(r=>!r.war),active=plain.filter(running),completed=plain.filter(r=>!running(r))
   const wars=warGroups(rows),activeWars=wars.filter(g=>g.active),doneWars=wars.filter(g=>!g.active)
   const open=read(completedOpen)
   return <Stack gap="sm">

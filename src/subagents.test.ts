@@ -2,7 +2,7 @@ import { test, assert } from 'orca/testing'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDispatchReader } from './dispatch'
-import { counts, visibleRows, type BoardRow } from './protocol'
+import { counts, running, visibleRows, type BoardRow } from './protocol'
 import { fixture } from './fixtures'
 
 const now=Date.now(),MIN=60000
@@ -110,4 +110,32 @@ test('启动器起的 Claude 会话：运行中按任务书原文认出，结束
     const done=(await createDispatchReader(home).load(now,[])).find(r=>r.title==='拆分')!
     assert.equal(done.status,'done');assert.deepEqual(done.subagents!.map(s=>s.title),['读 tokenizer'])
   }finally{await rm(home,{recursive:true,force:true})}
+})
+// 实机复现：外派行（如 rpl-barge_brief）没有 sessionId，曾被 undefined===undefined 当成任何会话的派活，把无关聊天的子代理挂到它下面。
+test('子代理不挂到没有 sessionId 的外派行，也不挂到它开始前已结束的派活',async()=>{
+  const home=await fixtureHome()
+  try{
+    const external:BoardRow={...fixture.rows[4],id:'dispatch:other:toolu_x:0',title:'rpl-barge_brief',agent:'dispatch·codex',sessionId:undefined,transcript:'codex:other',status:'working',startedAt:now-50*MIN,completedAt:undefined}
+    const finished:BoardRow={...dispatchRow,status:'done',completedAt:now-35*MIN}
+    const rows=await createDispatchReader(home).load(now,[],[external,finished])
+    assert.equal(rows.find(r=>r.id===external.id)!.subagents,undefined)
+    assert.equal(rows.find(r=>r.id==='ctx_sub')!.subagents,undefined,'子代理都在这次派活结束之后才开始')
+    assert.deepEqual(rows.find(r=>r.id==='session:chat')!.subagents!.map(s=>s.title),['剪辑宣传视频'])
+    assert.deepEqual(rows.find(r=>r.id==='session:worker')!.subagents!.map(s=>s.title),['Timeline sheets 1-8','导出成片','没有动静'])
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('找不到父会话记录的子代理单独成一行：标题、类型、状态、tokens，不挂父级',async()=>{
+  const home=await fixtureHome()
+  try{
+    await rm(join(home,'.claude','projects','work','chat.jsonl'))
+    const rows=await createDispatchReader(home).load(now,[],[dispatchRow]),row=rows.find(r=>r.id==='subagent:chat:agent-live')!
+    assert.deepEqual([row.title,row.agent,row.status,row.tokens,row.startedAt,row.group,row.subagents],['剪辑宣传视频','General purpose','working',12000,now-2*MIN,undefined,undefined])
+    assert.equal(rows.some(r=>r.id==='session:chat'),false)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('行已完成但子代理还在跑：算进行中，超过一天也不隐藏',()=>{
+  const sub={id:'a',title:'a',type:'',model:'',status:'working' as const,startedAt:now-2*MIN,depth:1}
+  const row:BoardRow={...fixture.rows[4],completedAt:now-25*60*MIN,subagents:[sub]}
+  assert.equal(running(row),true);assert.equal(running({...row,subagents:[{...sub,status:'done'}]}),false)
+  assert.deepEqual(visibleRows([row],now).map(r=>r.id),['done'])
 })
