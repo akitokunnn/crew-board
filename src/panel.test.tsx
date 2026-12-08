@@ -128,3 +128,14 @@ test('War Room：每个进行中的 war 一个分组，领头在前，成员不�
   assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
+test('标题显示当前主机名，切换「全部主机」发给 worker',async()=>{
+  let mode=''
+  const host=mockHost({requests:{'board.get':()=>({...fixture,host:{mode:'follow',name:'Studio'}}),'board.host':(input)=>{mode=input.mode;return {ok:true}}}})
+  const view=await mount(panel,{host,locale:"en-US"})
+  assert.ok(view.find({text:'Crew · Studio'}))
+  await view.select({label:'Host'},'all')
+  assert.equal(mode,'all')
+  await view.post('board.changed',{updatedAt:Date.now(),rows:[],host:{mode:'all'}})
+  assert.ok(view.find({text:'Crew'}));assert.equal(view.find({text:'Crew · Studio'}),null)
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})

@@ -19,8 +19,13 @@ export type BoardRow = {
   lead?: boolean;
   /** 不是派活、只承载子代理的会话行：状态由子代理决定，本身不计数。 */
   group?: boolean;
+  /** 来自哪个配对的远程 Orca（环境 ID）；本机的行没有。 */
+  host?: string;
 }
-export type Snapshot = { rows: BoardRow[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean }
+/** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
+export type HostMode = 'follow' | 'all'
+export type HostView = { mode: HostMode; name?: string }
+export type Snapshot = { rows: BoardRow[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
 export const DAY = 24 * 60 * 60 * 1000
 export const IDLE = 15 * 60 * 1000
@@ -57,6 +62,7 @@ declare module 'orca' {
     'board.get': { output: Snapshot }
     'board.open': { input: { id: string }; output: { ok: boolean; target?: 'terminal'|'worker'|'workspace'; error?: string } }
     'board.report': { input: { id: string }; output: { opened?: boolean; subject?: string; body?: string; path?: string; error?: string } }
+    'board.host': { input: { mode: HostMode }; output: { ok: boolean } }
   }
   interface PluginPanelEvents { 'board.changed': Snapshot }
 }

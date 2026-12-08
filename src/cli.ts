@@ -7,11 +7,15 @@ const run = promisify(execFile)
 const windows = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
 const executable = process.env.ORCA_CLI_COMMAND || (process.platform === 'win32' && existsSync(windows) ? windows : 'orca')
 // 所有数据采集只用固定 CLI 子命令和参数数组，不通过 shell 拼接命令。
-export async function cli<T>(...args: string[]): Promise<T> {
-  const env = { ...process.env }
-  for (const key of Object.keys(env)) if (/^ORCA_(TERMINAL|SESSION|BOT|RUN|DISPATCH|TASK)/.test(key)) delete env[key]
-  const { stdout } = await run(executable, [...args, '--environment', 'local', '--json'], { env, timeout: 20000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
-  const parsed = JSON.parse(stdout)
-  if (!parsed.ok) throw new Error(parsed.error?.message ?? t('Orca CLI 读取失败'))
-  return parsed.result as T
+// environment 为空时不带 --environment（environment list 只认本机自己的 Orca，拒绝 local）。
+export function cliOn(environment?: string) {
+  return async function <T>(...args: string[]): Promise<T> {
+    const env = { ...process.env }
+    for (const key of Object.keys(env)) if (/^ORCA_(TERMINAL|SESSION|BOT|RUN|DISPATCH|TASK)/.test(key)) delete env[key]
+    const { stdout } = await run(executable, [...args, ...(environment ? ['--environment', environment] : []), '--json'], { env, timeout: 20000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
+    const parsed = JSON.parse(stdout)
+    if (!parsed.ok) throw new Error(parsed.error?.message ?? t('Orca CLI 读取失败'))
+    return parsed.result as T
+  }
 }
+export const cli = cliOn('local')

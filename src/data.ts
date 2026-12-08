@@ -105,7 +105,7 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
   if(candidates.length!==1)throw new Error(t('无法唯一识别 Crew 插件'))
   return candidates[0].pluginKey
 }
-export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader()): Source {
+export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader(),coreKey=CORE_KEY): Source {
   type CachedDetail={value?:Detail;at:number;settled:boolean}
   type CoreCache={botCache?:{bots:Bot[];unreachable?:unknown[]};botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][]}
   let botCache:CoreCache['botCache'],botAt=0,pluginKey:string|undefined,restoring:Promise<void>|undefined,keyPending:Promise<string>|undefined
@@ -114,7 +114,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   const reports=new Map<string,string|null>()
   let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[]}|undefined
   const restore=(orca:OrcaWorkerApi)=>restoring??=(async()=>{
-    const c=await cacheGet<CoreCache>(orca.storage,CORE_KEY);if(!c)return
+    const c=await cacheGet<CoreCache>(orca.storage,coreKey);if(!c)return
     botCache=c.botCache;botAt=c.botAt;pluginKey=c.pluginKey
     for(const [id,d] of c.details)details.set(id,d)
     for(const [id,t] of c.completion)completion.set(id,t)
@@ -132,7 +132,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   let lastCoreSaved=''
   async function persistCore(orca:OrcaWorkerApi){
     const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports]}
-    const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await cacheSet(orca.storage,CORE_KEY,value))lastCoreSaved=sig
+    const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await cacheSet(orca.storage,coreKey,value))lastCoreSaved=sig
   }
   // 只在有新结算的 dispatch 时读一次收件箱（只读，不改已读状态），取 worker_done 的 reportPath。
   async function findReports(settled:{id:string;at?:number}[]){

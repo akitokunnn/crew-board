@@ -1,7 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createSource, type Source } from './data'
+import type { Source } from './data'
+import { createHostsSource, type HostsSource } from './hosts'
 import { EMPTY, counts, activeStatus, visibleRows, publicRows, type BoardRow, type Snapshot, type Status } from './protocol'
 import { language, t, setLanguage } from './i18n'
 import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
@@ -11,7 +12,7 @@ export const orcaDataFiles=(dir=join(process.env.APPDATA??'','orca'))=>['orchest
 const fileSignature=async(files:string[])=>(await Promise.all(files.map(f=>stat(f).then(s=>`${s.mtimeMs}/${s.size}`,()=>'')))).join('|')
 export type WorkerOptions={files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number}
 
-export function createWorker(source:Source,options:WorkerOptions={}){
+export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOptions={}){
   const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000}=options
   const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
   const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
@@ -20,6 +21,8 @@ export function createWorker(source:Source,options:WorkerOptions={}){
       stopped=false
       let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
       let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:Promise<void>|undefined,again:boolean|undefined,lastCoreAt=0
+      // 换主机时 scope 加一：之前那台还没读完的结果直接丢掉；blank 表示新主机还没有任何数据，允许先推快速列表。
+      let scope=0,blank=false
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
@@ -31,7 +34,7 @@ export function createWorker(source:Source,options:WorkerOptions={}){
       void source.prepare?.(orca).catch(()=>{})
       // 内容没变不推送、不改状态栏；面板里的时长由面板自己的分钟时钟重算。
       const publish=async(error?:string)=>{
-        snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error }) as Snapshot
+        snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error,host:source.view?.() }) as Snapshot
         const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
         const c=counts(snapshot.rows),partial=!!snapshot.warnings?.length,amount=(n:number)=>snapshot.updatedAt===null?'—':`${n}${error||partial?'*':''}`
         const text=`${amount(c.working)} ${tr("在干")} · ${amount(c.stuck)} ${tr("卡住")}`,tooltip=(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
@@ -51,17 +54,19 @@ export function createWorker(source:Source,options:WorkerOptions={}){
         if(pending){again=core||!!again;return pending}
         return pending=(async()=>{
           await restored
+          const at=scope
           try{
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
-              if(stopped||snapshot.updatedAt!==null)return
-              setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
+              if(stopped||at!==scope||snapshot.updatedAt!==null&&!blank)return
+              blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
             },{core})
-            if(stopped)return
+            if(stopped||at!==scope)return
+            blank=false
             if(core)lastCoreAt=Date.now()
             setRows(result.rows,result.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
             await publish();await save()
-          }catch(e){if(!stopped){snapshot={...snapshot,enriching:false};await publish(String(e))}}
+          }catch(e){if(!stopped&&at===scope){snapshot={...snapshot,enriching:false};await publish(String(e))}}
         })().finally(()=>{
           pending=undefined
           if(again!==undefined&&!stopped){const next=again;again=undefined;void refresh(next)}
@@ -93,6 +98,17 @@ export function createWorker(source:Source,options:WorkerOptions={}){
         return cleanJson({subject:row.report?.subject,body:row.report?.body,path:row.reportPath,error})
       })
       orca.commands.register('board.open',()=>source.openPanel())
+      // 换了要看的主机：先清空旧主机的行再读新主机，不让旧数据挂在新主机名下。
+      const switchHost=async()=>{
+        scope++;blank=true;raw=[];overrides.clear()
+        snapshot={...snapshot,rows:[],warnings:[],fromCache:false,enriching:true,updatedAt:Date.now()}
+        await publish();void refresh(true)
+      }
+      orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
+      orca.events.on('workspace.changed',async e=>{
+        await restored
+        if(await source.follow?.(orca,e.context?.workspaceId).catch(()=>false))await switchHost()
+      })
       orca.events.on('agent.status.changed',async e=>{
         const row=raw.find(r=>r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||r.paneKey===e.paneKey));if(!row)return
         row.status=activeStatus(e.state);row.at=e.receivedAt;row.since=e.receivedAt;overrides.set(row.id,{status:row.status,at:e.receivedAt})
@@ -103,6 +119,6 @@ export function createWorker(source:Source,options:WorkerOptions={}){
     deactivate(){stopped=true;for(const t of timers)clearTimeout(t);timers.clear()}
   }
 }
-const worker=createWorker(createSource())
+const worker=createWorker(createHostsSource())
 export default worker.activate
 export const deactivate=worker.deactivate

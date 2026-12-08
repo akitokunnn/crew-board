@@ -1,5 +1,5 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, type BoardRow, type Snapshot, type Subagent } from './protocol'
+import { EMPTY, counts, type BoardRow, type HostMode, type Snapshot, type Subagent } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
@@ -26,6 +26,10 @@ export function setup(ctx:PanelContext){
 async function openRow(row:BoardRow){
   set(actionError,'')
   try{const r=await plugin.request('board.open',{id:row.id});if(!r.ok)set(actionError,r.error||tr('跳转失败'))}catch(e){set(actionError,String(e))}
+}
+async function setHost(mode:HostMode){
+  set(actionError,'');set(chosen,null)
+  try{await plugin.request('board.host',{mode})}catch(e){set(actionError,String(e))}
 }
 async function openReport(row:BoardRow){
   set(actionError,'')
@@ -116,13 +120,14 @@ export default function Panel(){
   const wars=warGroups(rows),activeWars=wars.filter(g=>g.active),doneWars=wars.filter(g=>!g.active)
   const open=read(completedOpen)
   return <Stack gap="sm">
-    <Row justify="between" align="center"><Heading level={2}>{tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
+    <Row justify="between" align="center"><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
+    <Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/>
     <Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{set(chat,value);set(chosen,null);set(activePage,0);set(completedPage,0)}}/>
     {data.error&&<Text tone="warning" size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text>}
     {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}
     {read(actionError)&&<Text tone="danger" size="xs">{read(actionError)}</Text>}
     {activeWars.map(g=><WarRoom key={g.war.id} group={g}/>)}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length?(active.length?<PageRows rows={active} page={read(activePage)} onPage={p=>set(activePage,p)}/>:null):<Text muted size="sm">{data.updatedAt===null&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length?(active.length?<PageRows rows={active} page={read(activePage)} onPage={p=>set(activePage,p)}/>:null):<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
       <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
     </Collapsible>

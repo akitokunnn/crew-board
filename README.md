@@ -11,6 +11,8 @@ For each agent it shows the status (in progress, waiting for you, waiting for th
 
 The interface follows Orca's language (Chinese or English).
 
+**Hosts.** The panel follows the host of the workspace (or bot) you have selected: the title shows that host's name, and when you work on a paired Orca server from another computer it shows that server's Orca bot workers. A selector at the top switches between **Follow current host** (the default) and **All hosts** (this machine plus every paired server). Dispatch launches and subagents come from session logs on the machine running Orca, so they are shown for this machine only.
+
 ## Install
 
 ```sh
@@ -48,6 +50,12 @@ orca plugin test .
 orca plugin validate . --json
 ```
 
+### How host following works
+
+- A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server you are paired with: on a client computer paired with a server, the client's own Crew runs, not the one installed on the server.
+- Selecting a bot opens its home folder workspace, so selecting a bot or a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca).
+- For a paired server Crew runs the same read-only queries with `orca … --environment <environment id>`. There is no official way to read the server's own Crew snapshot (`plugin dev request` only reaches development plugins, and neither the CLI nor the host API reads files on another host), so session-log based rows stay local.
+
 ## License
 
 MIT
@@ -61,3 +69,5 @@ Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 
 权限：插件以 `trusted-worker` 运行，用于调用本机 `orca` CLI 做只读查询，以及只读本机 Claude Code / Codex 会话记录来识别 dispatch、子代理并统计 tokens；Codex 会话在 `session_index.jsonl` 里没有标题时，用首条消息的第一个标题行（没有就取第一行）作短标题，除此之外不保存会话内容。所有数据只在本机处理：**不联网、不上传、不做统计**。`workspace:write` 只用于你点击时打开工作区、聚焦终端或打开报告文件。
+
+主机：面板跟随当前选中的工作区或 bot 所在主机，标题显示主机名；从另一台电脑连到配对的 Orca 服务器时，显示那台服务器上的 Orca bot worker（客户端的 Crew 用 `orca … --environment <服务器>` 只读查询）。顶部可在「跟随当前主机」（默认）和「全部主机」之间切换。dispatch 外派和子代理来自本机会话记录，只在本机显示。插件面板和 worker 总在你操作的那台电脑上运行，不会用服务器上装的那份。

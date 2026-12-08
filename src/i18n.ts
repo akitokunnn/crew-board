@@ -73,7 +73,11 @@ const copy = {
   "Orca CLI 读取失败": "Orca CLI read failed",
   "未命名会话": "Untitled session",
   "领头": "Lead",
-  "{} 个 agent": "{} agents"
+  "{} 个 agent": "{} agents",
+  " 不可达：": " unreachable: ",
+  "跟随当前主机": "Follow current host",
+  "全部主机": "All hosts",
+  "主机": "Host"
 } as const
 export type Language="zh"|"en"
 export function language(locale=Intl.DateTimeFormat().resolvedOptions().locale):Language{return locale.toLowerCase().startsWith("zh")?"zh":"en"}

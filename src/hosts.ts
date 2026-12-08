@@ -1,0 +1,62 @@
+import { hostname } from 'node:os'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { cli, cliOn } from './cli'
+import { CORE_KEY } from './cache'
+import { createSource, type Source } from './data'
+import type { HostMode, HostView } from './protocol'
+import { t } from './i18n'
+
+const LOCAL = 'local'
+// 插件 worker 总在打开 Orca 窗口的这台电脑上跑；配对的远程 Orca 的工作区在 workspace.list 里记为 runtime:<环境 ID>。
+// 本机、SSH 主机和没记主机的文件夹，派活数据都在本机 Orca 里。
+export const hostOfWorkspace = (hostId?: string | null) => hostId?.startsWith('runtime:') ? decodeURIComponent(hostId.slice('runtime:'.length)) : LOCAL
+
+export type HostsSource = Source & { view(): HostView; setMode(mode: HostMode): boolean; follow(orca: OrcaWorkerApi, workspaceId?: string): Promise<boolean> }
+
+// 远程主机只读它的 Orca CLI（--environment），本机会话文件（dispatch 外派、子代理）只属于本机。
+const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, { load: async (_now, _workspaces, rows) => rows }, `${CORE_KEY}:${environment}`)
+
+export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname()): HostsSource {
+  const sources = new Map<string, Source>()
+  const sourceOf = (environment: string) => { let source = sources.get(environment); if (!source) sources.set(environment, source = make(environment)); return source }
+  let mode: HostMode = 'follow', current = LOCAL, names = new Map<string, string>()
+  const environments = async () => {
+    const { environments } = await readCli<{ environments: { id: string; name: string }[] }>('environment', 'list')
+    names = new Map(environments.map(e => [e.id, e.name]))
+    return environments.map(e => e.id)
+  }
+  const nameOf = (environment: string) => environment === LOCAL ? localName : names.get(environment) ?? environment
+  return {
+    view: () => ({ mode, name: mode === 'all' ? undefined : nameOf(current) }),
+    setMode(next) { const changed = next !== mode; mode = next; return changed },
+    // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。
+    async follow(orca, workspaceId) {
+      if (!workspaceId) return false
+      const row = (await orca.host.call('workspace.list')).workspaces.find(w => w.id === workspaceId)
+      if (!row) return false
+      const host = hostOfWorkspace(row.hostId)
+      if (host === current) return false
+      if (host !== LOCAL) await environments().catch(() => {})
+      current = host
+      return mode === 'follow'
+    },
+    prepare: orca => sourceOf(LOCAL).prepare?.(orca) ?? Promise.resolve(),
+    async load(orca, onCore, options) {
+      const list = mode === 'all' ? [LOCAL, ...await environments().catch(() => [])] : [current]
+      const results = await Promise.all(list.map(async environment => {
+        try {
+          const result = await sourceOf(environment).load(orca, list.length === 1 ? onCore : undefined, environment === LOCAL ? options : undefined)
+          if (environment === LOCAL) return result
+          return { ...result, rows: result.rows.map(row => ({ ...row, host: environment })), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
+        } catch (e) {
+          if (list.length === 1) throw e
+          return { rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }
+        }
+      }))
+      return { rows: results.flatMap(r => r.rows), warnings: results.flatMap(r => r.warnings), observedAt: Math.min(...results.map(r => r.observedAt)) }
+    },
+    open: (orca, row) => sourceOf(row.host ?? LOCAL).open(orca, row),
+    openReport: (orca, path) => sourceOf(LOCAL).openReport!(orca, path),
+    openPanel: () => sourceOf(LOCAL).openPanel()
+  }
+}
