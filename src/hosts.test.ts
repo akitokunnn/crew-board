@@ -8,7 +8,11 @@ import { fixture } from './fixtures'
 import type { BoardRow, HostMode } from './protocol'
 
 const row = (id: string): BoardRow => ({ ...fixture.rows[2], id })
-const environments = (async () => ({ environments: [{ id: 'env-42', name: 'Studio' }] })) as typeof cli
+// 只有 env-42 上有 remote-only 这个工作区（插件的 workspace.list 不列配对服务器的工作区）。
+const environments = (async (...args: string[]) => {
+  if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-42') throw new Error('selector_not_found'); return {} }
+  return { environments: [{ id: 'env-42', name: 'Studio' }] }
+}) as typeof cli
 const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-42' }]
 const logs: string[] = []
 const orca = { host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
@@ -37,6 +41,14 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   assert.equal(await source.follow(orca, 'bot-home'), true)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
   assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=bot-home hostIds=local,runtime:env-42 source=environment env-42 (Studio) mode=follow')
+  assert.equal(await source.follow(orca, 'local-ws'), true)
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Laptop' })
+  assert.equal(await source.follow(orca, 'remote-only'), true)
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
+  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=remote-only hostIds=(no match; paired host env-42) source=environment env-42 (Studio) mode=follow')
+  assert.equal(await source.follow(orca, 'remote-only'), false)
+  assert.equal(await source.follow(orca, 'unknown'), false)
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
   const remote = await source.load(orca)
   assert.deepEqual(remote.rows.map(r => [r.id, r.host]), [['env-42', 'env-42']])
   assert.deepEqual(remote.warnings, ['Studio · 慢'])

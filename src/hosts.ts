@@ -28,6 +28,15 @@ export function createHostsSource(make = (environment: string) => environment ==
     return environments.map(e => e.id)
   }
   const nameOf = (environment: string) => environment === LOCAL ? localName : names.get(environment) ?? environment
+  // 配对主机上的工作区 ID 不会变，查到一次就记住，焦点工作区开关终端时不再重复问。
+  const remoteOf = new Map<string, string>()
+  const lookup = async (orca: OrcaWorkerApi, workspaceId: string) => {
+    if (remoteOf.has(workspaceId)) return remoteOf.get(workspaceId)
+    const list = await environments().catch(e => { orca.log(`[crew] environment list failed: ${e instanceof Error ? e.message : String(e)}`); return [] })
+    const found = await Promise.any(list.map(async environment => { await readCli('worktree', 'show', '--worktree', `id:${workspaceId}`, '--environment', environment); return environment })).catch(() => undefined)
+    if (found) remoteOf.set(workspaceId, found)
+    return found
+  }
   return {
     view: () => ({ mode, name: mode === 'all' ? undefined : nameOf(current) }),
     setMode(next) { const changed = next !== mode; mode = next; return changed },
@@ -37,9 +46,11 @@ export function createHostsSource(make = (environment: string) => environment ==
       const rows = workspaceId ? (await orca.host.call('workspace.list')).workspaces.filter(w => w.id === workspaceId) : []
       // 同一个 ID 可能本机和配对主机各列一行（twin），有配对主机那行就认它。
       const row = rows.find(w => w.hostId?.startsWith('runtime:')) ?? rows[0]
-      const host = row ? hostOfWorkspace(row.hostId) : current
-      if (host !== LOCAL && host !== current) await environments().catch(e => orca.log(`[crew] environment list failed: ${e instanceof Error ? e.message : String(e)}`))
-      orca.log(`[crew] workspace.changed workspaceId=${workspaceId ?? '(none)'} hostIds=${rows.map(w => w.hostId ?? 'null').join(',') || '(no match)'} source=${host === LOCAL ? 'local' : `environment ${host} (${nameOf(host)})`} mode=${mode}`)
+      // 插件拿到的 workspace.list 实际只列本机工作区，配对服务器的不在里面：找不到时逐台问配对主机有没有这个工作区。
+      const remote = row || !workspaceId ? undefined : await lookup(orca, workspaceId)
+      const host = row ? hostOfWorkspace(row.hostId) : remote ?? current
+      if (host !== LOCAL && host !== current && !remote) await environments().catch(e => orca.log(`[crew] environment list failed: ${e instanceof Error ? e.message : String(e)}`))
+      orca.log(`[crew] workspace.changed workspaceId=${workspaceId ?? '(none)'} hostIds=${rows.map(w => w.hostId ?? 'null').join(',') || `(no match${row || !workspaceId ? '' : `; paired host ${remote ?? 'none'}`})`} source=${host === LOCAL ? 'local' : `environment ${host} (${nameOf(host)})`} mode=${mode}`)
       if (host === current) return false
       current = host
       return mode === 'follow'
