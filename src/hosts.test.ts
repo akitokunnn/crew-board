@@ -9,8 +9,9 @@ import type { BoardRow, HostMode } from './protocol'
 
 const row = (id: string): BoardRow => ({ ...fixture.rows[2], id })
 const environments = (async () => ({ environments: [{ id: 'env-42', name: 'Studio' }] })) as typeof cli
-const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'runtime:env-42' }]
-const orca = { host: { call: async () => ({ workspaces }) } } as unknown as OrcaWorkerApi
+const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-42' }]
+const logs: string[] = []
+const orca = { host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
 
 test('配对的远程 Orca 认作该主机，本机、SSH 和无主机都算本机', () => {
   assert.equal(hostOfWorkspace('runtime:env%2042'), 'env 42')
@@ -35,6 +36,7 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   assert.equal(await source.follow(orca, 'unknown'), false)
   assert.equal(await source.follow(orca, 'bot-home'), true)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
+  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=bot-home hostIds=local,runtime:env-42 source=environment env-42 (Studio) mode=follow')
   const remote = await source.load(orca)
   assert.deepEqual(remote.rows.map(r => [r.id, r.host]), [['env-42', 'env-42']])
   assert.deepEqual(remote.warnings, ['Studio · 慢'])

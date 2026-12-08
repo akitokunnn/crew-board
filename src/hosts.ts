@@ -20,6 +20,8 @@ export function createHostsSource(make = (environment: string) => environment ==
   const sources = new Map<string, Source>()
   const sourceOf = (environment: string) => { let source = sources.get(environment); if (!source) sources.set(environment, source = make(environment)); return source }
   let mode: HostMode = 'follow', current = LOCAL, names = new Map<string, string>()
+  // 远程主机的警告只在内容变化时记日志，避免每 30 秒重复。
+  const warned = new Map<string, string>()
   const environments = async () => {
     const { environments } = await readCli<{ environments: { id: string; name: string }[] }>('environment', 'list')
     names = new Map(environments.map(e => [e.id, e.name]))
@@ -30,13 +32,15 @@ export function createHostsSource(make = (environment: string) => environment ==
     view: () => ({ mode, name: mode === 'all' ? undefined : nameOf(current) }),
     setMode(next) { const changed = next !== mode; mode = next; return changed },
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。
+    // 每次一行诊断日志（orca plugin logs），远程跟随不生效时看断在哪一步。
     async follow(orca, workspaceId) {
-      if (!workspaceId) return false
-      const row = (await orca.host.call('workspace.list')).workspaces.find(w => w.id === workspaceId)
-      if (!row) return false
-      const host = hostOfWorkspace(row.hostId)
+      const rows = workspaceId ? (await orca.host.call('workspace.list')).workspaces.filter(w => w.id === workspaceId) : []
+      // 同一个 ID 可能本机和配对主机各列一行（twin），有配对主机那行就认它。
+      const row = rows.find(w => w.hostId?.startsWith('runtime:')) ?? rows[0]
+      const host = row ? hostOfWorkspace(row.hostId) : current
+      if (host !== LOCAL && host !== current) await environments().catch(e => orca.log(`[crew] environment list failed: ${e instanceof Error ? e.message : String(e)}`))
+      orca.log(`[crew] workspace.changed workspaceId=${workspaceId ?? '(none)'} hostIds=${rows.map(w => w.hostId ?? 'null').join(',') || '(no match)'} source=${host === LOCAL ? 'local' : `environment ${host} (${nameOf(host)})`} mode=${mode}`)
       if (host === current) return false
-      if (host !== LOCAL) await environments().catch(() => {})
       current = host
       return mode === 'follow'
     },
@@ -47,8 +51,11 @@ export function createHostsSource(make = (environment: string) => environment ==
         try {
           const result = await sourceOf(environment).load(orca, list.length === 1 ? onCore : undefined, environment === LOCAL ? options : undefined)
           if (environment === LOCAL) return result
+          const said = result.warnings.join(' | ')
+          if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
           return { ...result, rows: result.rows.map(row => ({ ...row, host: environment })), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
         } catch (e) {
+          if (environment !== LOCAL) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
           if (list.length === 1) throw e
           return { rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }
         }

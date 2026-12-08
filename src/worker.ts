@@ -107,7 +107,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
       orca.events.on('workspace.changed',async e=>{
         await restored
-        if(await source.follow?.(orca,e.context?.workspaceId).catch(()=>false))await switchHost()
+        if(await source.follow?.(orca,e.context?.workspaceId).catch(err=>{orca.log(`[crew] workspace.changed failed: ${err instanceof Error?err.message:String(err)}`);return false}))await switchHost()
       })
       orca.events.on('agent.status.changed',async e=>{
         const row=raw.find(r=>r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||r.paneKey===e.paneKey));if(!row)return
