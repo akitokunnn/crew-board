@@ -111,11 +111,11 @@ test('启动器起的 Claude 会话：运行中按任务书原文认出，结束
     assert.equal(done.status,'done');assert.deepEqual(done.subagents!.map(s=>s.title),['读 tokenizer'])
   }finally{await rm(home,{recursive:true,force:true})}
 })
-// 实机复现：外派行（如 rpl-barge_brief）没有 sessionId，曾被 undefined===undefined 当成任何会话的派活，把无关聊天的子代理挂到它下面。
+// 实机复现：外派行（如 parser-fix_brief）没有 sessionId，曾被 undefined===undefined 当成任何会话的派活，把无关聊天的子代理挂到它下面。
 test('子代理不挂到没有 sessionId 的外派行，也不挂到它开始前已结束的派活',async()=>{
   const home=await fixtureHome()
   try{
-    const external:BoardRow={...fixture.rows[4],id:'dispatch:other:toolu_x:0',title:'rpl-barge_brief',agent:'dispatch·codex',sessionId:undefined,transcript:'codex:other',status:'working',startedAt:now-50*MIN,completedAt:undefined}
+    const external:BoardRow={...fixture.rows[4],id:'dispatch:other:toolu_x:0',title:'parser-fix_brief',agent:'dispatch·codex',sessionId:undefined,transcript:'codex:other',status:'working',startedAt:now-50*MIN,completedAt:undefined}
     const finished:BoardRow={...dispatchRow,status:'done',completedAt:now-35*MIN}
     const rows=await createDispatchReader(home).load(now,[],[external,finished])
     assert.equal(rows.find(r=>r.id===external.id)!.subagents,undefined)
