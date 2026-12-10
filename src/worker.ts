@@ -20,9 +20,12 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
     activate(orca:OrcaWorkerApi){
       stopped=false
       let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
-      let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:Promise<void>|undefined,again:boolean|undefined,lastCoreAt=0
-      // 换主机时 scope 加一：之前那台还没读完的结果直接丢掉；blank 表示新主机还没有任何数据，允许先推快速列表。
-      let scope=0,blank=false
+      let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:{key:string;run:Promise<void>}|undefined,again:boolean|undefined,lastCoreAt=0
+      // 每台主机（及全部模式）各存一份快照，换过去先显示它；读完时已不在看这台的结果直接丢掉。
+      // 本机沿用原来的 key：启动时总是跟随本机，面板首屏直接读它。
+      const viewKey=()=>source.viewKey?.()??'',snapshotKey=(key:string)=>key?`${SNAPSHOT_KEY}:${key}`:SNAPSHOT_KEY
+      // blank 表示当前主机还没有任何数据，允许先推快速列表。
+      let blank=false
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
@@ -44,33 +47,39 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const save=async()=>{
         const full=JSON.stringify(snapshot.rows),structure=structureOf(snapshot.rows),now=Date.now()
         if(full===saved.full||structure===saved.structure&&now-saved.at<saveMs)return
-        if(await cacheSet(orca.storage,SNAPSHOT_KEY,snapshot))saved={structure,full,at:now}
+        if(await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot))saved={structure,full,at:now}
       }
       function setRows(rows:BoardRow[],observedAt:number){
         for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)
         raw=visibleRows(rows.map(r=>{const o=overrides.get(r.id);return o&&r.status!=='done'?{...r,status:o.status,at:o.at,since:o.at}:r}),observedAt)
       }
+      // 同一台主机只跑一轮，期间再要刷新就排一轮；换了主机不等旧主机那轮读完。
       const refresh=(core:boolean):Promise<void>=>{
-        if(pending){again=core||!!again;return pending}
-        return pending=(async()=>{
+        const at=viewKey()
+        if(pending?.key===at){again=core||!!again;return pending.run}
+        again=undefined
+        const run:Promise<void>=(async()=>{
           await restored
-          const at=scope
           try{
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
-              if(stopped||at!==scope||snapshot.updatedAt!==null&&!blank)return
+              if(stopped||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
               blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
             },{core})
-            if(stopped||at!==scope)return
+            if(stopped||at!==viewKey())return
             blank=false
             if(core)lastCoreAt=Date.now()
             setRows(result.rows,result.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
-            await publish();await save()
-          }catch(e){if(!stopped&&at===scope){snapshot={...snapshot,enriching:false};await publish(String(e))}}
+            // 推送期间可能换了主机，这份结果不能存到新主机名下。
+            await publish();if(at===viewKey())await save()
+          }catch(e){if(!stopped&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(String(e))}}
         })().finally(()=>{
+          if(pending?.run!==run)return
           pending=undefined
           if(again!==undefined&&!stopped){const next=again;again=undefined;void refresh(next)}
         })
+        pending={key:at,run}
+        return run
       }
       // 本机会话（tokens、外派）每 localMs 读一次；Orca CLI 只在数据文件变化或兜底间隔到了才跑。
       const tick=async()=>{await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs);if(!stopped)later(()=>void tick(),localMs)}
@@ -98,10 +107,15 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         return cleanJson({subject:row.report?.subject,body:row.report?.body,path:row.reportPath,error})
       })
       orca.commands.register('board.open',()=>source.openPanel())
-      // 换了要看的主机：先清空旧主机的行再读新主机，不让旧数据挂在新主机名下。
+      // 换了要看的主机：旧主机的行立即撤下，换成新主机上次的快照（没有就清空），再读新主机。
+      // updatedAt 取现在：面板只收比手上新的推送。
       const switchHost=async()=>{
-        scope++;blank=true;raw=[];overrides.clear()
-        snapshot={...snapshot,rows:[],warnings:[],fromCache:false,enriching:true,updatedAt:Date.now()}
+        const key=viewKey();raw=[];overrides.clear();saved={structure:'',full:'',at:0}
+        const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
+        if(stopped||key!==viewKey())return
+        blank=!cached?.updatedAt
+        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}
+        snapshot={...snapshot,rows:raw,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
         await publish();void refresh(true)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})

@@ -54,6 +54,7 @@ orca plugin validate . --json
 
 - A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server you are paired with: on a client computer paired with a server, the client's own Crew runs, not the one installed on the server.
 - Selecting a bot opens its home folder workspace, so selecting a bot or a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca). In practice the list a plugin gets holds only this machine's workspaces, so when the id is not there Crew asks each paired server with `orca worktree show --worktree id:<id> --environment <environment id>` and follows the one that has it (remembered per workspace). Each switch writes one `[crew] workspace.changed …` line to `orca plugin logs akitokunnn.crew-board`.
+- Crew keeps the last snapshot of each host (and of **All hosts**) in its own storage: switching shows that host's last rows at once and refreshes them in the background, without waiting for a read of the previous host to finish.
 - For a paired server Crew runs the same read-only queries with `orca … --environment <environment id>`. There is no official way to read the server's own Crew snapshot (`plugin dev request` only reaches development plugins, and neither the CLI nor the host API reads files on another host), so session-log based rows stay local.
 
 ## License

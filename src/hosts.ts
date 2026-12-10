@@ -11,7 +11,8 @@ const LOCAL = 'local'
 // 本机、SSH 主机和没记主机的文件夹，派活数据都在本机 Orca 里。
 export const hostOfWorkspace = (hostId?: string | null) => hostId?.startsWith('runtime:') ? decodeURIComponent(hostId.slice('runtime:'.length)) : LOCAL
 
-export type HostsSource = Source & { view(): HostView; setMode(mode: HostMode): boolean; follow(orca: OrcaWorkerApi, workspaceId?: string): Promise<boolean> }
+/** viewKey：正在看的是哪台主机（本机跟随为空串，全部模式为 all，否则是环境 ID），用来分开存快照、丢弃换主机前的结果。 */
+export type HostsSource = Source & { view(): HostView; viewKey(): string; setMode(mode: HostMode): boolean; follow(orca: OrcaWorkerApi, workspaceId?: string): Promise<boolean> }
 
 // 远程主机只读它的 Orca CLI（--environment），本机会话文件（dispatch 外派、子代理）只属于本机。
 const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, { load: async (_now, _workspaces, rows) => rows }, `${CORE_KEY}:${environment}`)
@@ -37,8 +38,16 @@ export function createHostsSource(make = (environment: string) => environment ==
     if (found) remoteOf.set(workspaceId, found)
     return found
   }
+  // 换主机后旧主机那轮可能还没读完：同一台主机的读取排队（本机会话按游标增量读，不能并发），不同主机互不等待。
+  const queues = new Map<string, Promise<unknown>>()
+  const queued = <T>(environment: string, read: () => Promise<T>) => {
+    const run = (queues.get(environment) ?? Promise.resolve()).then(read, read)
+    queues.set(environment, run.catch(() => {}))
+    return run
+  }
   return {
     view: () => ({ mode, name: mode === 'all' ? undefined : nameOf(current) }),
+    viewKey: () => mode === 'all' ? 'all' : current === LOCAL ? '' : current,
     setMode(next) { const changed = next !== mode; mode = next; return changed },
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。
     // 每次一行诊断日志（orca plugin logs），远程跟随不生效时看断在哪一步。
@@ -60,7 +69,7 @@ export function createHostsSource(make = (environment: string) => environment ==
       const list = mode === 'all' ? [LOCAL, ...await environments().catch(() => [])] : [current]
       const results = await Promise.all(list.map(async environment => {
         try {
-          const result = await sourceOf(environment).load(orca, list.length === 1 ? onCore : undefined, environment === LOCAL ? options : undefined)
+          const result = await queued(environment, () => sourceOf(environment).load(orca, list.length === 1 ? onCore : undefined, environment === LOCAL ? options : undefined))
           if (environment === LOCAL) return result
           const said = result.warnings.join(' | ')
           if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }

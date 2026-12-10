@@ -63,11 +63,12 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   assert.ok(merged.warnings.some(w => w.startsWith('Old') && w.includes('offline')))
 })
 
-test('换主机先清空旧行，旧主机迟到的结果不覆盖新主机', async () => {
+test('换主机不等旧主机那轮读完，旧主机迟到的结果不覆盖新主机', async () => {
   let current = 'local', mode: HostMode = 'follow', releaseOld: () => void = () => {}
   const oldDone = new Promise<void>(r => { releaseOld = r })
   const source = {
     view: () => ({ mode, name: current }),
+    viewKey: () => mode === 'all' ? 'all' : current === 'local' ? '' : current,
     setMode: (next: HostMode) => { const changed = next !== mode; mode = next; return changed },
     follow: async (_orca: OrcaWorkerApi, id?: string) => { const next = id === 'bot-home' ? 'Studio' : 'local'; const changed = next !== current; current = next; return changed },
     load: async () => { const host = current; if (host === 'local') await oldDone; return { rows: [row(host)], warnings: [], observedAt: Date.now() } },
@@ -80,10 +81,72 @@ test('换主机先清空旧行，旧主机迟到的结果不覆盖新主机', as
     await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: '42', terminals: [] } })
     let snapshot = await worker.request('board.get')
     assert.equal(snapshot.host?.name, 'Studio')
-    releaseOld()
     for (let i = 0; i < 50 && snapshot.rows[0]?.id !== 'Studio'; i++) { await new Promise(r => setTimeout(r, 10)); snapshot = await worker.request('board.get') }
     assert.deepEqual(snapshot.rows.map(r => r.id), ['Studio'])
+    releaseOld()
+    await new Promise(r => setTimeout(r, 30))
+    assert.deepEqual((await worker.request('board.get')).rows.map(r => r.id), ['Studio'])
     await worker.request('board.host', { mode: 'all' })
     assert.equal((await worker.request('board.get')).host?.mode, 'all')
   } finally { releaseOld(); await worker.deactivate() }
+})
+
+test('每台主机各存快照：换过去立即显示它上次的行，不把远程的行存成本机快照', async () => {
+  let current = 'local', release: () => void = () => {}, releaseRemote: () => void = () => {}
+  const blocked = new Promise<void>(r => { release = r }), remoteBlocked = new Promise<void>(r => { releaseRemote = r })
+  const source = {
+    view: () => ({ mode: 'follow' as const, name: current }),
+    viewKey: () => current === 'local' ? '' : current,
+    setMode: () => false,
+    follow: async (_orca: OrcaWorkerApi, id?: string) => { const next = id === 'bot-home' ? 'env-42' : 'local'; const changed = next !== current; current = next; return changed },
+    load: async () => { const host = current; await (host === 'local' ? blocked : remoteBlocked); return { rows: [row(`${host}-fresh`)], warnings: [], observedAt: Date.now() } },
+    open: async () => 'terminal' as const, openPanel: async () => {}
+  }
+  const cached = (id: string) => JSON.parse(JSON.stringify({ rows: [row(id)], updatedAt: Date.now() - 60000 }))
+  const host = mockHost({ results: { 'statusBar.update': { ok: true } }, storage: { 'board.snapshot.v1': cached('local-cached'), 'board.snapshot.v1:env-42': cached('remote-cached') } })
+  const main = createWorker(source, { files: [], saveMs: 0 })
+  const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
+  const rowsNow = async () => (await worker.request('board.get')).rows.map(r => r.id)
+  const until = async (ids: string[]) => { for (let i = 0; i < 50 && JSON.stringify(await rowsNow()) !== JSON.stringify(ids); i++) await new Promise(r => setTimeout(r, 10)); assert.deepEqual(await rowsNow(), ids) }
+  try {
+    await until(['local-cached'])
+    await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: '42', terminals: [] } })
+    const switched = await worker.request('board.get')
+    assert.equal(switched.fromCache, true)
+    assert.deepEqual(switched.rows.map(r => r.id), ['remote-cached'])
+    releaseRemote()
+    await until(['env-42-fresh'])
+    await worker.emit('workspace.changed', { context: { workspaceId: 'local-ws', branch: '', displayName: 'main', terminals: [] } })
+    assert.deepEqual(await rowsNow(), ['local-cached'])
+    const stored = host.data().storage
+    assert.deepEqual((stored['board.snapshot.v1:env-42'] as { rows: BoardRow[] }).rows.map(r => r.id), ['env-42-fresh'])
+    assert.deepEqual((stored['board.snapshot.v1'] as { rows: BoardRow[] }).rows.map(r => r.id), ['local-cached'])
+    release()
+    await until(['local-fresh'])
+  } finally { release(); releaseRemote(); await worker.deactivate() }
+})
+
+test('同一台主机的读取排队，不同主机互不等待', async () => {
+  const active = new Map<string, number>(), overlap: string[] = [], gates: (() => void)[] = []
+  const make = (environment: string): Source => ({
+    load: async () => {
+      active.set(environment, (active.get(environment) ?? 0) + 1); if (active.get(environment)! > 1) overlap.push(environment)
+      await new Promise<void>(r => gates.push(r))
+      active.set(environment, active.get(environment)! - 1)
+      return { rows: [row(environment)], warnings: [], observedAt: 1 }
+    },
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, environments, 'Laptop')
+  const first = source.load(orca), second = source.load(orca)
+  await new Promise(r => setTimeout(r, 10))
+  assert.equal(gates.length, 1)
+  await source.follow(orca, 'remote-only')
+  const remote = source.load(orca)
+  await new Promise(r => setTimeout(r, 10))
+  assert.equal(gates.length, 2)
+  gates[1](); assert.deepEqual((await remote).rows.map(r => r.id), ['env-42'])
+  gates[0](); await first
+  await new Promise(r => setTimeout(r, 10)); gates[2](); await second
+  assert.deepEqual(overlap, [])
 })
