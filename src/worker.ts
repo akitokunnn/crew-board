@@ -144,6 +144,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。
       orca.panels.handle('board.locale',async (input)=>{lang=language((input as {locale:string}).locale);setLanguage((input as {locale:string}).locale);await restored;await publish(snapshot.error);return {ok:true}})
       orca.panels.handle('board.get',()=>snapshot)
+      // 手动刷新：完整读一轮（含 Orca CLI）。已有一轮在读时它可能早于点击，等它后面补的那轮读完再返回。
+      orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();await refresh(true);if(pending)await pending.run;return {ok:true}})
       orca.panels.handle('board.open',async({id})=>{
         const row=raw.find(r=>r.id===id);if(!row)return {ok:false,error:tr('任务已不在看板中')}
         try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:e instanceof Error?e.message:String(e)}}

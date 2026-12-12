@@ -1,4 +1,4 @@
-import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
+import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, IconButton, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
 import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
@@ -12,7 +12,7 @@ const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:st
 const collapsed=atom<string[]>('board.collapsed',[],{persist:'plugin'}),loosePage=atom<Record<string,number>>('board.loose.page',{})
 // 点开、切主机、开报告失败时的一句轻提示：下次操作或几秒后自己消失，不常驻。
 export const notice={ms:5000}
-const actionNote=atom(''),slowRead=atom(false)
+const actionNote=atom(''),slowRead=atom(false),refreshing=atom(false)
 let noteTimer:ReturnType<typeof setTimeout>|undefined
 function say(text:string){clearTimeout(noteTimer);noteTimer=undefined;set(actionNote,text);if(text)noteTimer=setTimeout(()=>{noteTimer=undefined;set(actionNote,'')},notice.ms)}
 const message=(e:unknown)=>e instanceof Error?e.message:String(e)
@@ -47,6 +47,12 @@ async function openRow(row:BoardRow){
 async function setHost(mode:HostMode){
   say('');set(chosen,null)
   try{await plugin.request('board.host',{mode})}catch(e){say(message(e))}
+}
+// 读取中按钮禁用，连点只发一次；完整读取可能要等远程主机，超时放宽。
+async function refreshNow(){
+  if(read(refreshing))return
+  say('');set(refreshing,true)
+  try{await plugin.request('board.refresh',undefined,{timeoutMs:120000})}catch(e){say(message(e))}finally{set(refreshing,false)}
 }
 async function openReport(row:BoardRow){
   say('')
@@ -217,13 +223,14 @@ export default function Panel(){
   const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id)),doneWars=wars.filter(g=>!g.active)
   const open=read(completedOpen),list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
   const blank=!list.length&&!data.rows.length
-  const loading=read(slowRead)
-  const status=data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')
+  const loading=read(slowRead),manual=read(refreshing)
+  const status=manual?tr('更新中'):data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')
   return <Stack gap="sm">
     <Row justify="between" align="center"><Box grow minWidth={0}><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading></Box>
       <Box direction="row" align="center" shrink={false} gap="xs">
-        {loading&&!blank&&<Spinner label={status} labelHidden/>}
+        {(loading||manual)&&!blank&&<Spinner label={status} labelHidden/>}
         <Text muted size="xs">{status}</Text>
+        <IconButton icon="refresh" label={tr('立即刷新')} tooltip={tr('立即重新读取全部数据')} variant="ghost" size="xs" disabled={manual} onPress={()=>void refreshNow()}/>
       </Box>
     </Row>
     <Box direction="row" wrap gap="xs">

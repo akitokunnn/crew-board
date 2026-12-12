@@ -34,6 +34,8 @@ const copy = {
   "缓存 · 更新中": "Cached · Updating",
   "更新中": "Updating",
   "自动刷新": "Auto-refresh",
+  "立即刷新": "Refresh now",
+  "立即重新读取全部数据": "Re-read all data now",
   "读取失败": "Read failed",
   "读取中": "Loading",
   "来源聊天": "Source chat",

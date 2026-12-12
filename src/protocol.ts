@@ -71,6 +71,7 @@ declare module 'orca' {
     'board.open': { input: { id: string }; output: { ok: boolean; target?: 'terminal'|'worker'|'workspace'; error?: string } }
     'board.report': { input: { id: string }; output: { opened?: boolean; subject?: string; body?: string; path?: string; error?: string } }
     'board.host': { input: { mode: HostMode }; output: { ok: boolean } }
+    'board.refresh': { output: { ok: boolean } }
   }
   interface PluginPanelEvents { 'board.changed': Snapshot }
 }

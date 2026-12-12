@@ -397,3 +397,24 @@ test('Orca 派活的 war 标记从任务书读；续派的任务书没写就沿 
   const again=(await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(orca)).rows
   assert.equal(calls.filter(a=>a[1]==='brief').length,0);assert.equal(again.find(r=>r.id==='d3')?.war?.name,'演示第一批')
 })
+
+test('board.refresh：立即做一次完整读取（含 Orca CLI），等读完才返回；读取中再点会在当前这轮后补一轮完整读取',async()=>{
+  const loads:boolean[]=[];let title='第一次',gate:Promise<void>=Promise.resolve()
+  const source={load:async(_o:OrcaWorkerApi,_c:unknown,opt?:{core?:boolean})=>{loads.push(opt?.core!==false);const seen=title;await gate;return {rows:[{...fixture.rows[2],title:seen}],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{}}
+  const main=createWorker(source,{files:[],localMs:60000}),host=mockHost({results:{'statusBar.update':{ok:true}}})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{
+    for(let i=0;i<100&&(await w.request('board.get')).updatedAt===null;i++)await new Promise(r=>setTimeout(r,10))
+    loads.length=0;title='手动刷新'
+    assert.deepEqual(await w.request('board.refresh'),{ok:true})
+    assert.deepEqual(loads,[true]);assert.equal((await w.request('board.get')).rows[0].title,'手动刷新')
+    let release:()=>void=()=>{};gate=new Promise<void>(r=>{release=r})
+    loads.length=0;title='旧一轮'
+    const first=w.request('board.refresh')
+    await new Promise(r=>setTimeout(r,10));title='点击后的一轮'
+    const second=w.request('board.refresh')
+    gate=Promise.resolve();release()
+    await Promise.all([first,second])
+    assert.deepEqual(loads,[true,true]);assert.equal((await w.request('board.get')).rows[0].title,'点击后的一轮')
+  }finally{await w.deactivate()}
+})

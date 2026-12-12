@@ -299,3 +299,35 @@ test('慢读才显示占位，有缓存改为单个转圈，出错即停',async(
     assert.ok(view.find({text:'自动刷新'}))
   }finally{await view.unmount()}
 })
+test('右上角刷新按钮：点一下请 worker 完整重读，读时禁用并显示更新中，连点只发一次，失败后点即重试',async()=>{
+  let calls=0,finish:()=>void=()=>{}
+  const host=mockHost({requests:{'board.get':()=>({...fixture,error:'offline'}),'board.refresh':()=>{calls++;return new Promise<{ok:boolean}>(r=>{finish=()=>r({ok:true})})}}})
+  const view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    const button=()=>view.find({type:'IconButton'})
+    assert.equal(button()?.props.icon,'refresh');assert.equal(button()?.props.label,'立即刷新');assert.equal(button()?.props.tooltip,'立即重新读取全部数据')
+    assert.ok(view.find({text:'读取失败'}))
+    // press 会等面板的请求结束，读取中的状态要在它返回前看。
+    const pressed=view.press(button()!)
+    await new Promise(r=>setTimeout(r,30))
+    assert.equal(calls,1);assert.equal(button()?.props.disabled,true);assert.ok(view.find({text:'更新中'}))
+    assert.equal(view.findAll({type:'Spinner'}).length,1)
+    const again=Promise.race([view.press(button()!).catch(()=>{}),new Promise(r=>setTimeout(r,30))])
+    await again;assert.equal(calls,1)
+    finish();await pressed;await view.settled()
+    assert.equal(button()?.props.disabled,false)
+    await view.post('board.changed',{...fixture,updatedAt:Date.now()+1})
+    assert.ok(view.find({text:'自动刷新'}))
+    assert.deepEqual(view.errors,[])
+  }finally{finish();await view.unmount()}
+})
+test('刷新按钮英文提示，刷新请求失败时轻提示原因',async()=>{
+  const host=mockHost({requests:{'board.get':()=>fixture,'board.refresh':()=>{throw new Error('worker busy')}}})
+  const view=await mount(panel,{host,locale:'en-US'})
+  try{
+    const button=view.find({type:'IconButton'})
+    assert.equal(button?.props.label,'Refresh now');assert.equal(button?.props.tooltip,'Re-read all data now')
+    await view.press(button!)
+    assert.ok(view.find({text:'worker busy'}));assert.equal(view.find({type:'IconButton'})?.props.disabled,false)
+  }finally{await view.unmount()}
+})
