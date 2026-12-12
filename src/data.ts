@@ -1,7 +1,8 @@
 import { t } from './i18n'
 import { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { BoardRow, MainSession, Report } from './protocol'
+import type { BoardRow, MainSession, Report, War } from './protocol'
+import { warOf } from './war'
 import { DAY, IDLE, activeStatus, isSettled } from './protocol'
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
@@ -111,11 +112,13 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
 }
 export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader(),coreKey=CORE_KEY): Source {
   type CachedDetail={value?:Detail;at:number;settled:boolean}
-  type CoreCache={botCache?:{bots:Bot[];unreachable?:unknown[]};botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][]}
+  type CoreCache={botCache?:{bots:Bot[];unreachable?:unknown[]};botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][]}
   let botCache:CoreCache['botCache'],botAt=0,pluginKey:string|undefined,restoring:Promise<void>|undefined,keyPending:Promise<string>|undefined
   const details=new Map<string,CachedDetail>(),completion=new Map<string,number>(),previouslyActive=new Set<string>()
   // dispatchId → worker_done 带的 reportPath；null 表示确认没有，不再查。
   const reports=new Map<string,string|null>()
+  // dispatchId → 它所属的 war（沿续派链找到的）；null 表示确认不在 war 里。任务书不会变，读过就不再读。
+  const wars=new Map<string,War|null>()
   let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[];sessions:MainSession[]}|undefined
   // 聊天 ID → 「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
   const chatTitles=new Map<string,string>(),looked=new Set<string>()
@@ -133,6 +136,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     for(const [id,t] of c.completion)completion.set(id,t)
     for(const id of c.previouslyActive)previouslyActive.add(id)
     for(const [id,path] of c.reports??[])reports.set(id,path)
+    for(const [id,war] of c.wars??[])wars.set(id,war)
   })()
   const findKey=()=>pluginKey?Promise.resolve(pluginKey):keyPending??=(async()=>{
     try{return pluginKey=resolvePluginKey((await readCli<{plugins:{pluginKey:string;status?:string;panels?:{id:string}[]}[]}>('plugin','list')).plugins)}finally{keyPending=undefined}
@@ -144,7 +148,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   }
   let lastCoreSaved=''
   async function persistCore(orca:OrcaWorkerApi){
-    const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports]}
+    const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports],wars:[...wars]}
     const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await cacheSet(orca.storage,coreKey,value))lastCoreSaved=sig
   }
   // 只在有新结算的 dispatch 时读一次收件箱（只读，不改已读状态），取 worker_done 的 reportPath。
@@ -248,16 +252,29 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         }
         return live.map(a=>({id:a.orcaSessionId,title:chatTitles.get(a.orcaSessionId)||a.title||a.workspace||t('未命名会话'),paneKey:a.paneKey}))
       }
+      const inWar=(row:BoardRow,war?:War|null)=>war?{...row,war}:row
       const withReport=(row:BoardRow)=>{const path=row.status==='done'?reports.get(row.id):undefined;return path&&existsSync(path)?{...row,reportPath:path}:row}
       // 第一帧只依赖 Orca 快速列表；不等 worker-show、首发回溯和本机会话文件。
       if(onCore){
-        const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked,chatByTitle})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return owned(withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value))),chatByTitle,w,a?.item)})))
+        const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked,chatByTitle})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return inWar(owned(withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value))),chatByTitle,w,a?.item),wars.get(w.dispatchId))})))
         await onCore({rows:quick,warnings:[...warnings],observedAt:now,sessions:await mainSessions(quick,false)})
       }
       const lookup=async(id:string,settled:boolean,force=false)=>{
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
         if(!force&&old&&now-old.at<CACHE)return
         try{const value=compact(await readCli<Detail>('orchestration','worker-show','--dispatch',id,'--full'));details.set(id,{value,at:now,settled});return value}catch{details.set(id,{value:old?.value,at:now,settled});return old?.value}
+      }
+      // Crew-War 的 war 标记写在每份任务书第一行，续派（followUpOf）的任务书不再写：自己没有就沿链找首发那份。
+      // 返回 undefined 表示这次没读成，不记住，下轮再读。
+      const warOfDispatch=async(id:string,visited=new Set<string>()):Promise<War|null|undefined>=>{
+        if(wars.has(id))return wars.get(id);if(visited.has(id))return null;visited.add(id)
+        let brief:{preamble?:string}
+        try{brief=await readCli('orchestration','brief','--dispatch',id)}catch{return}
+        const own=warOf(String(brief?.preamble??'').split('=== TASK ===').at(-1)!)
+        const prior=own?undefined:(await lookup(id,true))?.dispatch?.followUpOf
+        const war=own??(prior?await warOfDispatch(prior,visited):null)
+        if(war!==undefined)wars.set(id,war)
+        return war
       }
       // 不再一次并行起 4 个 worker-show 压 Orca；后台串行填充并优先进行中的任务。
       const all=contexts.flatMap(c=>c.candidates).sort((a,b)=>Number(isSettled(a.state))-Number(isSettled(b.state)))
@@ -280,9 +297,12 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           activityAt=activityEvidence(agent,progressAt,now,history)
         }
         const association=linked.get(w.dispatchId),config=await inheritedLaunch(d,id=>lookup(id,true))
-        rows.push(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminal,activityAt,completion.get(w.dispatchId),config)),chatByTitle,w,association?.item))
+        // 只为进行中的派活读任务书；完成的沿用进行中时认出的 war。
+        const war=isSettled(w.state)?wars.get(w.dispatchId):await warOfDispatch(w.dispatchId)
+        rows.push(inWar(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminal,activityAt,completion.get(w.dispatchId),config)),chatByTitle,w,association?.item),war))
       }
       for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
+      for(const id of wars.keys())if(!seen.has(id))wars.delete(id)
       await persistCore(orca)
       const sessions=await mainSessions(rows,true)
       lastCore={rows,warnings,observedAt:now,workspaces,sessions}

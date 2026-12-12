@@ -100,7 +100,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     return merge(list, warnings.concat(slow.map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
   }
   return {
-    view: () => mode === 'all' ? { mode, names: Object.fromEntries(names) } : { mode, name: nameOf(current) },
+    view: () => mode === 'all' ? { mode, names: Object.fromEntries(names), local: localName } : { mode, name: nameOf(current) },
     viewKey: () => mode === 'all' ? 'all' : current === LOCAL ? '' : current,
     setMode(next) { const changed = next !== mode; mode = next; return changed },
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。

@@ -11,7 +11,7 @@ const executable = process.env.ORCA_CLI_COMMAND || (process.platform === 'win32'
 export function cliOn(environment?: string) {
   return async function <T>(...args: string[]): Promise<T> {
     const env = { ...process.env }
-    for (const key of Object.keys(env)) if (/^ORCA_(TERMINAL|SESSION|BOT|RUN|DISPATCH|TASK)/.test(key)) delete env[key]
+    for (const key of Object.keys(env)) if (/^ORCA_(TERMINAL|SESSION|BOT|RUN|DISPATCH|TASK|AGENT_SESSION|STRUCTURED_SESSION)/.test(key)) delete env[key]
     const { stdout } = await run(executable, [...args, ...(environment ? ['--environment', environment] : []), '--json'], { env, timeout: 20000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
     const parsed = JSON.parse(stdout)
     if (!parsed.ok) throw new Error(parsed.error?.message ?? t('Orca CLI 读取失败'))

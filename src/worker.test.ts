@@ -371,3 +371,29 @@ test('Home 聊天派出去的活也挂到 Home 主会话下（事项里 Home 的
   assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','home']])
   assert.deepEqual(result.sessions?.map(s=>[s.id,s.title]),[['home','42 · Home']])
 })
+test('Orca 派活的 war 标记从任务书读；续派的任务书没写就沿 followUpOf 找首发那份；读过就记住',async()=>{
+  const now=Date.now(),calls:string[][]=[]
+  const brief=(task:string)=>({dispatchId:'x',preamble:`You are a dispatched worker.\n\n=== TASK ===\n\n${task}`})
+  const briefs:Record<string,unknown>={d1:brief('War: 20261212-1728-demo-b1 演示第一批\n\n# 块：T 测试线'),d2:brief('审查结论：改两处。'),d3:brief('复审通过，顺手修一个小问题。'),p:brief('# 普通任务')}
+  const follow:Record<string,string>={d3:'d2',d2:'d1'}
+  const read=(async(...args:string[])=>{
+    calls.push(args)
+    const cmd=args.join(' ')
+    if(cmd==='bot list')return {bots:[{id:'b',name:'Bot'}],unreachable:[]}
+    if(cmd==='agent list')return {agents:[],truncated:false}
+    if(args[1]==='work')return {items:[{id:'1',dispatchId:'d3',title:'D 复审',agent:'codex',state:'working',startedAt:now-1000},{id:'2',dispatchId:'p',title:'普通',agent:'codex',state:'working',startedAt:now-2000}]}
+    if(args[1]==='item')return {items:[]}
+    if(args[1]==='worker-show')return {dispatch:{followUpOf:follow[args[3]]??null}}
+    if(args[1]==='brief')return briefs[args[3]]
+    if(args[1]==='inbox')return {messages:[]}
+    throw new Error(cmd)
+  }) as typeof cli
+  const orca=fakeOrca()
+  const rows=(await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(orca)).rows
+  assert.deepEqual(rows.find(r=>r.id==='d3')?.war,{id:'20261212-1728-demo-b1',name:'演示第一批'})
+  assert.equal(rows.find(r=>r.id==='p')?.war,undefined)
+  // 重开（缓存恢复）后不再读任务书，war 照旧。
+  calls.length=0
+  const again=(await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(orca)).rows
+  assert.equal(calls.filter(a=>a[1]==='brief').length,0);assert.equal(again.find(r=>r.id==='d3')?.war?.name,'演示第一批')
+})

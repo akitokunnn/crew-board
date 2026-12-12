@@ -28,8 +28,8 @@ export type BoardRow = {
 export type MainSession = { id: string; title: string; paneKey?: string; host?: string }
 /** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
 export type HostMode = 'follow' | 'all'
-/** names：全部模式下配对主机的环境 ID → 名字，用来标出远程主会话在哪台。 */
-export type HostView = { mode: HostMode; name?: string; names?: Record<string, string> }
+/** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */
+export type HostView = { mode: HostMode; name?: string; names?: Record<string, string>; local?: string }
 export type Snapshot = { rows: BoardRow[]; sessions?: MainSession[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
 export const DAY = 24 * 60 * 60 * 1000
@@ -53,10 +53,11 @@ export function classify(row: BoardRow, now: number): BoardRow {
 }
 // 行已结束但还有子代理在跑（如派活收尾后后台子代理仍在干），仍算进行中。
 export const running = (row: BoardRow) => row.status !== 'done' || !!row.subagents?.some(s => s.status !== 'done')
+// 卡住、等你回复置顶，其余进行中按开始时间：刷新、进度、tokens、本轮结束等协调都不改顺序，只有新增和完成才变。已完成按完成时间倒序。
 export function visibleRows(rows: BoardRow[], now: number, classifyActivity=true) {
-  const order: Record<Status, number> = { stuck:0,'waiting-person':1,'waiting-coordinator':2,working:3,done:4 }
+  const rank = (r: BoardRow) => r.status === 'stuck' ? 0 : r.status === 'waiting-person' ? 1 : running(r) ? 2 : 3
   return rows.map(row => classifyActivity?classify(row, now):row).filter(row => running(row) || (row.completedAt !== undefined && now - row.completedAt < DAY))
-    .sort((a,b) => order[a.status] - order[b.status] || (a.status === 'stuck' ? a.at - b.at : b.at - a.at))
+    .sort((a,b) => rank(a) - rank(b) || (rank(a) === 3 ? b.at - a.at : a.startedAt - b.startedAt) || a.id.localeCompare(b.id))
 }
 // 推送与缓存只带报告标题，正文点开时再向 worker 取，避免快照逼近 256KiB 推送上限。
 export const publicRows = (rows: BoardRow[]) => rows.map(r => r.report?.body ? { ...r, report: { subject: r.report.subject, url: r.report.url } } : r)

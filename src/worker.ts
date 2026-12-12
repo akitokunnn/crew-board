@@ -146,7 +146,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       orca.panels.handle('board.get',()=>snapshot)
       orca.panels.handle('board.open',async({id})=>{
         const row=raw.find(r=>r.id===id);if(!row)return {ok:false,error:tr('任务已不在看板中')}
-        try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:String(e)}}
+        try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:e instanceof Error?e.message:String(e)}}
       })
       // 有报告文件就在 Orca 编辑器里打开；否则把报告正文给面板展开。
       orca.panels.handle('board.report',async({id})=>{

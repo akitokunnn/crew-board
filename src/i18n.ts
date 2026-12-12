@@ -73,6 +73,7 @@ const copy = {
   "Orca CLI 读取失败": "Orca CLI read failed",
   "未命名会话": "Untitled session",
   "领头": "Lead",
+  "领头：": "Lead: ",
   "{} 个 agent": "{} agents",
   " 不可达：": " unreachable: ",
   "跟随当前主机": "Follow current host",

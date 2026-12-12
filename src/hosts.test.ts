@@ -56,7 +56,7 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   await source.open(orca, remote.rows[0])
   assert.deepEqual(opened, ['env-42'])
   assert.equal(source.setMode('all'), true)
-  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Studio' } })
+  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Studio' }, local: 'Laptop' })
   const all = await createHostsSource(make, (async () => ({ environments: [{ id: 'env-42', name: 'Studio' }, { id: 'gone', name: 'Old' }] })) as typeof cli, 'Laptop')
   all.setMode('all')
   const merged = await all.load(orca)

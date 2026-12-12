@@ -1,13 +1,21 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent } from './protocol'
+import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
 const tr=(key:Parameters<typeof t>[0])=>t(key,language(env.locale))
 // 带 key 的界面状态跨数据推送与热重载保留；首次打开仍默认折叠。
 const snapshot=atom<Snapshot>('board.snapshot.memory',EMPTY),chat=atom('chat','*'),completedOpen=atom('board.completed.open',false)
-const activePage=atom('board.active.page',0),completedPage=atom('board.completed.page',0),PAGE=30
-const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:string;path?:string}|null>(null),actionError=atom('action-error','')
+const completedPage=atom('board.completed.page',0),PAGE=30
+const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:string;path?:string}|null>(null)
+// 进行中各组默认展开；收起的组按 key 记住，重开面板也保持。
+const collapsed=atom<string[]>('board.collapsed',[],{persist:'plugin'}),loosePage=atom<Record<string,number>>('board.loose.page',{})
+// 点开、切主机、开报告失败时的一句轻提示：下次操作或几秒后自己消失，不常驻。
+export const notice={ms:5000}
+const actionNote=atom('')
+let noteTimer:ReturnType<typeof setTimeout>|undefined
+function say(text:string){clearTimeout(noteTimer);noteTimer=undefined;set(actionNote,text);if(text)noteTimer=setTimeout(()=>{noteTimer=undefined;set(actionNote,'')},notice.ms)}
+const message=(e:unknown)=>e instanceof Error?e.message:String(e)
 // worker 只在内容变化时推送；用时、多久没动靠面板每分钟重画。
 const clock=atom('board.clock',Date.now())
 const tone={stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success',done:'success'} as const
@@ -16,7 +24,7 @@ const stateLabel=(row:BoardRow)=>row.lead&&row.group?'':row.outcome==='aborted'?
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   const timer=setInterval(()=>set(clock,Date.now()),60000)
-  ctx.subscriptions.push({dispose:()=>clearInterval(timer)})
+  ctx.subscriptions.push({dispose:()=>{clearInterval(timer);clearTimeout(noteTimer)}})
   const accept=(data:Snapshot)=>{const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;set(clock,Math.max(Date.now(),data.updatedAt??0));set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
@@ -24,23 +32,23 @@ export function setup(ctx:PanelContext){
   void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)set(snapshot,{...EMPTY,error:String(e)})})
 }
 async function openRow(row:BoardRow){
-  set(actionError,'')
-  try{const r=await plugin.request('board.open',{id:row.id});if(!r.ok)set(actionError,r.error||tr('跳转失败'))}catch(e){set(actionError,String(e))}
+  say('')
+  try{const r=await plugin.request('board.open',{id:row.id});if(!r.ok)say(r.error||tr('跳转失败'))}catch(e){say(message(e))}
 }
 async function setHost(mode:HostMode){
-  set(actionError,'');set(chosen,null)
-  try{await plugin.request('board.host',{mode})}catch(e){set(actionError,String(e))}
+  say('');set(chosen,null)
+  try{await plugin.request('board.host',{mode})}catch(e){say(message(e))}
 }
 async function openReport(row:BoardRow){
-  set(actionError,'')
+  say('')
   try{
     if(row.report?.url&&/^https?:\/\//i.test(row.report.url)){await shell.openExternal(row.report.url);return}
     if(read(chosen)===row.id){set(chosen,null);return}
     const r=await plugin.request('board.report',{id:row.id})
     if(r.opened)return
-    if(r.error)set(actionError,r.error)
+    if(r.error)say(r.error)
     if(r.body||!r.error){set(reportDetail,{subject:r.subject??row.report?.subject,body:r.body,path:r.path});set(chosen,row.id)}
-  }catch(e){set(actionError,String(e))}
+  }catch(e){say(message(e))}
 }
 function compactTitle(title:string) {
   // 官方 Button 没有 truncate 属性；独占标题行后仍为 300px 窄栏保留省略号宽度。
@@ -101,7 +109,7 @@ export function warSummary(group:WarGroup){
   const members=group.rows.filter(r=>!r.lead),{working,stuck}=counts(group.rows)
   return [tr('{} 个 agent').replace('{}',String(members.length)),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
 }
-// 一个 war 的全部 agent 列在一起（领头在前），不再出现在下面的普通列表里。
+// 已完成里的 war：全部 agent 列在一起（领头在前），不再出现在普通列表里。
 function WarRoom({group}:{group:WarGroup}){
   return <Box border radius="md" padding="sm" gap="xs">
     <Heading level={3}>War Room · {group.war.name}</Heading>
@@ -109,30 +117,58 @@ function WarRoom({group}:{group:WarGroup}){
     <Stack gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Stack>
   </Box>
 }
-export type Lane={key:string;title:string;running:boolean;rows:BoardRow[]}
-// 进行中按主会话分组：派活挂到派它的主会话下（主会话停了小标题也保留）；showIdle 时没派活的在跑主会话也占一行。
-// 组按其中最急的派活排（行已按急缓排好），没派活的组排后面；没有主会话的派活另列。
-export function lanes(active:BoardRow[],sessions:MainSession[],showIdle:boolean,host?:HostView){
-  const key=(host?:string,id?:string)=>`${host??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
-  const where=(h?:string)=>host?.mode==='all'&&h?` · ${host.names?.[h]??h}`:''
-  const groups=new Map<string,Lane>(),loose:BoardRow[]=[]
+/** 进行中的第二级：一个 War Room，或一个主会话（bot 聊天、自己开的会话）。lead：war 的领头主会话（没有领头会话行时写在框里）。 */
+export type Group={key:string;title:string;running:boolean;rows:BoardRow[];war?:War;lead?:{title:string;running:boolean}}
+/** 第一级：一台机器。title 只在全部主机时有；loose 是找不到主会话的派活，排在这台机器最后。 */
+export type Machine={key:string;title?:string;groups:Group[];loose:BoardRow[]}
+// active 已按稳定顺序排好（卡住、等你回复在前，其余按开始时间），组和机器按首次出现排；war 的领头排第一。
+// 派 war 成员的主会话就是 war 的领头，由 War Room 框代替它的小标题；它另派的非 war 活照常在它的组里。
+// showIdle 时没派活的在跑主会话也占一组，按名字排在最后。
+export function machines(active:BoardRow[],sessions:MainSession[],showIdle:boolean,host?:HostView):Machine[]{
+  const all=host?.mode==='all',key=(h:string|undefined,id:string)=>`${h??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
+  const list=new Map<string,Machine>(),groups=new Map<string,Group>(),leads=new Set<string>()
+  const machineOf=(h?:string)=>{const k=all?h??'':'';let m=list.get(k);if(!m)list.set(k,m={key:k,title:all?(k?host?.names?.[k]??k:host?.local):undefined,groups:[],loose:[]});return m}
+  const groupOf=(m:Machine,k:string,make:()=>Group)=>{let g=groups.get(k);if(!g){groups.set(k,g=make());m.groups.push(g)}return g}
   for(const row of active){
-    if(!row.owner){loose.push(row);continue}
-    const k=key(row.host,row.owner),session=live.get(k)
-    let lane=groups.get(k);if(!lane)groups.set(k,lane={key:k,title:(session?.title??(row.chat||tr('未命名会话')))+where(row.host),running:!!session,rows:[]})
-    lane.rows.push(row)
+    const m=machineOf(row.host)
+    if(row.war){
+      const g=groupOf(m,'war:'+row.war.id,()=>({key:'war:'+row.war!.id,title:`War Room · ${row.war!.name}`,running:false,rows:[],war:row.war}))
+      if(row.lead)g.rows.unshift(row);else g.rows.push(row)
+      if(row.owner&&!g.lead){const k=key(row.host,row.owner),session=live.get(k);leads.add(k);g.lead={title:session?.title??(row.chat||tr('未命名会话')),running:!!session}}
+    }else if(row.owner){
+      const k=key(row.host,row.owner),session=live.get(k)
+      groupOf(m,k,()=>({key:k,title:session?.title??(row.chat||tr('未命名会话')),running:!!session,rows:[]})).rows.push(row)
+    }else m.loose.push(row)
   }
-  if(showIdle)for(const [k,s] of live)if(!groups.has(k))groups.set(k,{key:k,title:s.title+where(s.host),running:true,rows:[]})
-  return {lanes:[...groups.values()],loose}
+  for(const g of groups.values())if(g.war&&g.rows[0]?.lead)delete g.lead
+  if(showIdle)for(const [k,s] of [...live].sort((a,b)=>a[1].title.localeCompare(b[1].title)))if(!groups.has(k)&&!leads.has(k))groupOf(machineOf(s.host),k,()=>({key:k,title:s.title,running:true,rows:[]}))
+  // 本机在前，其余机器按配对列表的顺序。
+  const order=Object.keys(host?.names??{}),rank=(k:string)=>k===''?-1:order.includes(k)?order.indexOf(k):order.length
+  return [...list.values()].sort((a,b)=>rank(a.key)-rank(b.key))
 }
-// 小标题只写主会话名和在不在干，不写模型和 tokens；它派的活缩进列在下面。
-function LaneView({lane}:{lane:Lane}){
-  return <Stack gap="xs">
-    <Row align="center" gap="xs">
-      {lane.running&&<Text tone="success" weight="semibold" size="xs">●</Text>}
-      <Box grow minWidth={0}><Text weight="semibold" size="xs" truncate>{lane.running?`${lane.title} · ${tr('在干')}`:lane.title}</Text></Box>
-    </Row>
-    {lane.rows.length>0&&<Box direction="row" gap="none"><Box width={14} shrink={false}/><Box grow minWidth={0} gap="xs">{lane.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
+// 组标题：名字加简短计数；主会话在跑时前面带 ●，没有派活时写「在干」。
+export function groupTitle(group:Group){
+  const {working,stuck}=counts(group.rows)
+  const parts=[working&&`${working} ${tr('在干')}`,stuck&&`${stuck} ${tr('卡住')}`].filter(Boolean)
+  if(!parts.length&&group.running&&!group.war)parts.push(tr('在干'))
+  return [`${group.running?'● ':''}${group.title}`,...parts].join(' · ')
+}
+function GroupView({group}:{group:Group}){
+  const open=!read(collapsed).includes(group.key)
+  const body=<Collapsible key={`group:${group.key}`} title={groupTitle(group)} defaultOpen={open} onChange={value=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==group.key),...value?[]:[group.key]].slice(-100))}}>
+    <Stack gap="xs">
+      {group.lead&&<Row align="center" gap="xs">{group.lead.running&&<Text tone="success" weight="semibold" size="xs">●</Text>}<Box grow minWidth={0}><Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:''}`}</Text></Box></Row>}
+      {group.rows.length>0&&<Box direction="row" gap="none"><Box width={14} shrink={false}/><Box grow minWidth={0} gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
+    </Stack>
+  </Collapsible>
+  return group.war?<Box border radius="md" padding="sm" gap="xs">{body}</Box>:body
+}
+function MachineView({machine}:{machine:Machine}){
+  const page=read(loosePage)[machine.key]??0
+  return <Stack gap="sm">
+    {machine.title&&<Text weight="semibold" size="sm">{machine.title}</Text>}
+    {machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
+    {machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
   </Stack>
 }
 function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:number)=>void}){
@@ -142,18 +178,17 @@ function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:n
 export default function Panel(){
   const data=read(snapshot),options=[{value:'*',label:tr('全部聊天')},...Array.from(new Map(data.rows.filter(r=>r.chatId&&r.chat).map(r=>[r.chatId,r.chat])).entries(),([value,label])=>({value,label}))]
   const filter=options.some(o=>o.value===read(chat))?read(chat):'*'
-  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),plain=rows.filter(r=>!r.war),active=plain.filter(running),completed=plain.filter(r=>!running(r))
-  const wars=warGroups(rows),activeWars=wars.filter(g=>g.active),doneWars=wars.filter(g=>!g.active)
-  const open=read(completedOpen),{lanes:groups,loose}=lanes(active,data.sessions??[],filter==='*',data.host)
+  const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),completed=rows.filter(r=>!r.war&&!running(r))
+  const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id)),doneWars=wars.filter(g=>!g.active)
+  const open=read(completedOpen),list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
   return <Stack gap="sm">
     <Row justify="between" align="center"><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
     <Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/>
-    <Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{set(chat,value);set(chosen,null);set(activePage,0);set(completedPage,0)}}/>
+    <Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/>
     {data.error&&<Text tone="warning" size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text>}
     {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}
-    {read(actionError)&&<Text tone="danger" size="xs">{read(actionError)}</Text>}
-    {activeWars.map(g=><WarRoom key={g.war.id} group={g}/>)}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length||groups.length?<Stack gap="sm">{groups.map(lane=><LaneView key={lane.key} lane={lane}/>)}{loose.length>0&&<PageRows rows={loose} page={read(activePage)} onPage={p=>set(activePage,p)}/>}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    {read(actionNote)&&<Text muted size="xs">{read(actionNote)}</Text>}
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="md">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
       <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
     </Collapsible>

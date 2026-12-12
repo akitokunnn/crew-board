@@ -2,6 +2,10 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import {generatedText} from './i18n'
 import * as panel from './panel'
 import { fixture } from './fixtures'
+import { visibleRows } from './protocol'
+type View=Awaited<ReturnType<typeof mount>>
+// 折叠组的标题是 Collapsible 的 title 属性，不算正文文字。
+const groupBox=(view:View,title:string)=>view.findAll({type:'Collapsible'}).find(e=>e.props.title===title)??null
 test('英文复合进度完整翻译',()=>{assert.equal(generatedText('可能已中断 · 执行命令','en'),'Possibly interrupted · Running command')})
 test('不显示 unknown 档位',()=>{assert.ok(!panel.metadata({...fixture.rows[2],model:'unknown',effort:'unknown'}).includes('unknown'))})
 test('刚开始的派活不用等分钟时钟就显示用时',async()=>{
@@ -129,10 +133,10 @@ test('War Room：每个进行中的 war 一个分组，领头在前，成员不�
   try{
   assert.equal(panel.warSummary(group),'2 个 agent · 在干 1')
   assert.ok(panel.metadata(lead,now).startsWith('Claude · 领头'));assert.ok(!panel.metadata(lead,now).includes('在干'))
-  assert.ok(view.find({text:'War Room · 问候函数'}));assert.ok(view.find({text:'后端块'}));assert.ok(view.find({text:'测试线'}))
+  assert.ok(groupBox(view,'War Room · 问候函数 · 1 在干'));assert.ok(view.find({text:'后端块'}));assert.ok(view.find({text:'测试线'}))
   assert.equal(view.findAll({text:'后端块'}).length,1);assert.ok(view.find({text:'独立 review'}))
   await view.post('board.changed',{updatedAt:now+1,rows:[lead,{...leader,status:'done',completedAt:now},tester]})
-  assert.equal(view.find({text:'War Room · 问候函数'}),null,'成员都完成后不再占进行中')
+  assert.equal(view.findAll({type:'Collapsible'}).length,1,'成员都完成后不再占进行中')
   await view.toggle({type:'Collapsible'});assert.ok(view.find({text:'War Room · 问候函数'}))
   assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
@@ -148,28 +152,91 @@ test('标题显示当前主机名，切换「全部主机」发给 worker',async
   assert.ok(view.find({text:'Crew'}));assert.equal(view.find({text:'Crew · Studio'}),null)
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
-test('进行中按主会话分组：在跑的带 ● 和在干，停了的保留小标题不带 ●，没主会话的派活照常列',async()=>{
+test('进行中按主会话分组：在跑的带 ● 和计数，停了的保留标题不带 ●，没主会话的派活照常列',async()=>{
   const now=Date.now(),{progress:_p,...base}=fixture.rows[2]
   const a={...base,id:'a',title:'迁移源码版',owner:'topic',chat:'42 · 换盘'},b={...base,id:'b',title:'清理缓存',owner:'topic',chat:'42 · 换盘'}
   const c={...base,id:'c',title:'复核后收尾',owner:'gone',chat:'Merumeria · 测试代码隔离'},d={...base,id:'d',title:'外派任务',agent:'dispatch·codex'}
   const sessions=[{id:'topic',title:'42 · 换盘'},{id:'home',title:'42 · Home'}]
-  const {lanes:groups,loose}=panel.lanes([a,c,b,d],sessions,true)
-  assert.deepEqual(groups.map(l=>[l.title,l.running,l.rows.map(r=>r.id)]),[['42 · 换盘',true,['a','b']],['Merumeria · 测试代码隔离',false,['c']],['42 · Home',true,[]]])
-  assert.deepEqual(loose.map(r=>r.id),['d'])
-  // 筛了聊天时，没派活的主会话不占行；全部主机时远程的小标题带主机名。
-  assert.equal(panel.lanes([a],sessions,false).lanes.length,1)
-  assert.equal(panel.lanes([],[{id:'home',title:'37 · Home',host:'env'}],true,{mode:'all',names:{env:'Studio'}}).lanes[0].title,'37 · Home · Studio')
+  const [m]=panel.machines([a,c,b,d],sessions,true)
+  assert.equal(m.title,undefined,'跟随当前主机时不写机器一级')
+  assert.deepEqual(m.groups.map(g=>[g.title,g.running,g.rows.map(r=>r.id)]),[['42 · 换盘',true,['a','b']],['Merumeria · 测试代码隔离',false,['c']],['42 · Home',true,[]]])
+  assert.deepEqual(m.loose.map(r=>r.id),['d'])
+  // 筛了聊天时，没派活的主会话不占组。
+  assert.equal(panel.machines([a],sessions,false)[0].groups.length,1)
   const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[a,b,c,d],sessions})}}),view=await mount(panel,{host,locale:'zh-CN'})
   try{
-    assert.ok(view.find({text:'42 · 换盘 · 在干'}));assert.ok(view.find({text:'42 · Home · 在干'}));assert.ok(view.find({text:'Merumeria · 测试代码隔离'}))
+    assert.ok(groupBox(view,'● 42 · 换盘 · 2 在干'));assert.ok(groupBox(view,'● 42 · Home · 在干'));assert.ok(groupBox(view,'Merumeria · 测试代码隔离 · 1 在干'))
     assert.ok(view.find({text:'迁移源码版'}));assert.ok(view.find({text:'外派任务'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    // 组能收起，收起后只剩标题行；刷新后仍是收起的。
+    await view.toggle(groupBox(view,'● 42 · 换盘 · 2 在干')!)
+    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(groupBox(view,'● 42 · 换盘 · 2 在干'))
+    await view.post('board.changed',{updatedAt:now+1,rows:[a,b,c,d],sessions})
+    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(view.find({text:'复核后收尾'}))
+    await view.toggle(groupBox(view,'● 42 · 换盘 · 2 在干')!);assert.ok(view.find({text:'迁移源码版'}))
     // 只有在跑的主会话、没有派活时也不显示「没有在跑」。
-    await view.post('board.changed',{updatedAt:now+1,rows:[],sessions:[sessions[1]]})
-    assert.ok(view.find({text:'42 · Home · 在干'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    await view.post('board.changed',{updatedAt:now+2,rows:[],sessions:[sessions[1]]})
+    assert.ok(groupBox(view,'● 42 · Home · 在干'));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
+test('全部主机：每台机器一个一级标题，本机在前写机器名，组和派活挂在各自机器下',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Studio'},local:'Laptop'}
+  const remote={...base,id:'r',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},local={...base,id:'l',title:'本机的活',owner:'home',chat:'42 · Home',startedAt:now-1000}
+  const loose={...base,id:'x',title:'远程没归属',host:'env',startedAt:now-5000}
+  const ms=panel.machines(visibleRows([remote,local,loose],now,false),[{id:'home',title:'42 · Home'}],true,view_)
+  assert.deepEqual(ms.map(m=>[m.title,m.groups.map(g=>g.title),m.loose.map(r=>r.id)]),[['Laptop',['42 · Home'],[]],['Studio',['Bot · 主轴'],['x']]])
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[remote,local,loose],sessions:[{id:'home',title:'42 · Home'}],host:view_})}}),locale:'zh-CN'})
+  try{assert.ok(view.find({text:'Laptop'}));assert.ok(view.find({text:'Studio'}));assert.ok(groupBox(view,'Bot · 主轴 · 1 在干'));assert.ok(view.find({text:'远程没归属'}));assert.deepEqual(view.errors,[])}finally{await view.unmount()}
+})
 test('English lane headings',async()=>{
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'42 · Home'}]})}}),locale:'en-US'})
-  try{assert.ok(view.find({text:'42 · Home · Working'}))}finally{await view.unmount()}
+  try{assert.ok(groupBox(view,'● 42 · Home · Working'))}finally{await view.unmount()}
+})
+test('点开打不开的行：轻提示，不带 Error 前缀、不是红色，下次操作或几秒后消失',async()=>{
+  const row=fixture.rows[2]
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row,fixture.rows[3]]}),'board.open':()=>({ok:false,error:'该工作区已不可用，来源聊天见悬停提示'})}})
+  const view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    assert.equal(view.find({text:'该工作区已不可用，来源聊天见悬停提示'}),null,'没点不出现')
+    await view.press({text:'Integration check'})
+    assert.ok(view.find({text:'该工作区已不可用，来源聊天见悬停提示'}))
+    assert.ok(!view.summary().some(line=>line.includes('该工作区已不可用')),'不按危险或警告文字显示')
+    await view.select({label:'来源聊天'},'*')
+    assert.equal(view.find({text:'该工作区已不可用，来源聊天见悬停提示'}),null,'下次操作就消失')
+    panel.notice.ms=30
+    await view.press({text:'Integration check'});assert.ok(view.find({text:'该工作区已不可用，来源聊天见悬停提示'}))
+    await new Promise(r=>setTimeout(r,80));await view.settled()
+    assert.equal(view.find({text:'该工作区已不可用，来源聊天见悬停提示'}),null,'几秒后自己消失')
+    assert.deepEqual(view.errors,[])
+  }finally{panel.notice.ms=5000;await view.unmount()}
+})
+test('War Room 照旧单独一个框：全部成员在框里，派它们的主会话就是领头，不再单列小标题',async()=>{
+  const now=Date.now(),war={id:'20261212-1728-demo-b1',name:'演示第一批'},{progress:_p,...base}=fixture.rows[2]
+  const member=(id:string,title:string,startedAt:number)=>({...base,id,title,startedAt,host:'env',owner:'lead',chat:'Bot · 主轴',war})
+  const rows=[member('a','A 审查',now-5000),member('t','T 测试线',now-9000),member('d','D 复审',now-1000)]
+  const sessions=[{id:'lead',title:'Bot · 主轴',host:'env'}],host={mode:'all' as const,names:{env:'Studio'},local:'Laptop'}
+  const [m]=panel.machines(visibleRows(rows,now,false),sessions,true,host)
+  assert.deepEqual(m.groups.map(g=>[g.title,g.rows.map(r=>r.id),g.lead]),[['War Room · 演示第一批',['t','a','d'],{title:'Bot · 主轴',running:true}]],'领头主会话不再单列一组')
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions,host})}}),locale:'zh-CN'})
+  try{
+    assert.ok(groupBox(view,'War Room · 演示第一批 · 3 在干'))
+    for(const t of ['A 审查','T 测试线','D 复审'])assert.equal(view.findAll({text:t}).length,1)
+    assert.ok(view.find({text:'领头：Bot · 主轴 · 在干'}))
+    await view.toggle(groupBox(view,'War Room · 演示第一批 · 3 在干')!);assert.equal(view.find({text:'A 审查'}),null,'收起后只剩标题行')
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('进行中顺序稳定：组和组内按开始时间，刷新、tokens、进度、等协调、主会话在干与否都不改顺序；卡住和等你回复置顶',()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2]
+  const row=(id:string,owner:string|undefined,startedAt:number,extra:object={})=>({...base,id,title:id,owner,chat:owner??'',startedAt,at:startedAt,progressAt:startedAt,...extra})
+  const first=[row('x1','x',now-50000),row('y1','y',now-40000),row('x2','x',now-30000),row('loose1',undefined,now-20000),row('y2','y',now-10000)]
+  const order=(rows:typeof first,sessions:{id:string;title:string}[])=>{const [m]=panel.machines(visibleRows(rows,now,false),sessions,true);return [...m.groups.filter(g=>g.rows.length).map(g=>`${g.key}:${g.rows.map(r=>r.id).join(',')}`),m.loose.map(r=>r.id).join(',')]}
+  const before=order(first,[{id:'x',title:'X'}])
+  assert.deepEqual(before,['|x:x1,x2','|y:y1,y2','loose1'])
+  // y2 刚有进度和 tokens、x1 本轮结束在等协调、主会话 x 停了 y 在干：顺序不变。
+  const later=first.map(r=>r.id==='y2'?{...r,at:now,progressAt:now,tokens:999999,progress:'新进度'}:r.id==='x1'?{...r,status:'waiting-coordinator' as const,at:now}:r)
+  assert.deepEqual(order(later,[{id:'y',title:'Y'}]),before)
+  // 卡住和等你回复照旧置顶，组也跟着上来。
+  const urgent=first.map(r=>r.id==='y2'?{...r,status:'stuck' as const}:r)
+  assert.deepEqual(order(urgent,[]),['|y:y2,y1','|x:x1,x2','loose1'])
 })
