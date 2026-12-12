@@ -255,3 +255,23 @@ test('进行中顺序稳定：组和组内按开始时间，刷新、tokens、�
   const urgent=first.map(r=>r.id==='y2'?{...r,status:'stuck' as const}:r)
   assert.deepEqual(order(urgent,[]),['|y:y2,y1','|x:x1,x2','loose1'])
 })
+test('全部主机：点机器标题收起这台机器下的全部组和派活，标题仍显示在干数，收起状态记住',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Akito-4090'},local:'Resonai01'}
+  const war={id:'w1',name:'第一批'}
+  const rows=[{...base,id:'r1',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},{...base,id:'r2',title:'远程战役',host:'env',owner:'lead',chat:'Bot · 主轴',war,startedAt:now-8000},
+    {...base,id:'r3',title:'远程没归属',host:'env',startedAt:now-5000},{...base,id:'l',title:'本机的活',owner:'home',chat:'42 · Home',startedAt:now-1000}]
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions:[{id:'home',title:'42 · Home'},{id:'remote-home',title:'37 · Home',host:'env'}],host:view_})}})
+  const view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    const machine=()=>groupBox(view,'terminal','Akito-4090')
+    assert.ok(machine()?.text.includes('3 在干'))
+    await view.press(machine()!)
+    for(const text of ['远程的活','远程战役','远程没归属','37 · Home'])assert.equal(view.find({text}),null,text)
+    assert.ok(machine()?.text.includes('3 在干'),'收起后仍显示在干数')
+    assert.ok(view.find({text:'本机的活'}),'别的机器不受影响')
+    assert.deepEqual(view.persisted.plugin['board.collapsed'],['machine:env'],'收起状态存进 board.collapsed')
+    await view.press(machine()!)
+    for(const text of ['远程的活','远程没归属','37 · Home'])assert.ok(view.find({text}),text)
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})

@@ -30,9 +30,20 @@ export function createHostsSource(make = (environment: string) => environment ==
   const environments = async () => {
     const { environments } = await readCli<{ environments: { id: string; name: string }[] }>('environment', 'list')
     names = new Map(environments.map(e => [e.id, e.name]))
+    for (const e of environments) void learn(e.id)
     return environments.map(e => e.id)
   }
-  const nameOf = (environment: string) => environment === LOCAL ? localName : names.get(environment) ?? environment
+  // 显示用 Orca 报的设备名（orca host name）：配对时存的环境名常是 IP。本机远程一样问，查到就记住；查不到退回原名。
+  const machines = new Map<string, string>(), asking = new Map<string, Promise<void>>()
+  const learn = (environment: string) => {
+    if (machines.has(environment)) return Promise.resolve()
+    let run = asking.get(environment)
+    if (!run) asking.set(environment, run = readCli<{ machineName?: string }>('host', 'name', ...(environment === LOCAL ? [] : ['--environment', environment]))
+      .then(r => { if (r?.machineName) machines.set(environment, r.machineName) }, () => {})
+      .finally(() => asking.delete(environment)))
+    return run
+  }
+  const nameOf = (environment: string) => machines.get(environment) ?? (environment === LOCAL ? localName : names.get(environment) ?? environment)
   // 配对主机上的工作区 ID 不会变，查到一次就记住，焦点工作区开关终端时不再重复问。
   const remoteOf = new Map<string, string>()
   const lookup = async (orca: OrcaWorkerApi, workspaceId: string) => {
@@ -54,7 +65,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     const tag = <T>(row: T) => ({ ...row, host: environment })
     const tagged = (data: SourceResult): SourceResult => environment === LOCAL ? data : { ...data, rows: data.rows.map(tag), sessions: data.sessions?.map(tag) }
     try {
-      const result = await queued(environment, () => sourceOf(environment).load(orca, first && (data => first(tagged(data))), environment === LOCAL ? options : undefined))
+      const [result] = await Promise.all([queued(environment, () => sourceOf(environment).load(orca, first && (data => first(tagged(data))), environment === LOCAL ? options : undefined)), learn(environment)])
       if (environment === LOCAL) return result
       const said = result.warnings.join(' | ')
       if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
@@ -100,7 +111,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     return merge(list, warnings.concat(slow.map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
   }
   return {
-    view: () => mode === 'all' ? { mode, names: Object.fromEntries(names), local: localName } : { mode, name: nameOf(current) },
+    view: () => mode === 'all' ? { mode, names: Object.fromEntries([...names.keys()].map(e => [e, nameOf(e)])), local: nameOf(LOCAL) } : { mode, name: nameOf(current) },
     viewKey: () => mode === 'all' ? 'all' : current === LOCAL ? '' : current,
     setMode(next) { const changed = next !== mode; mode = next; return changed },
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。

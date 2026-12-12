@@ -224,3 +224,36 @@ test('全部主机：慢主机读完时补推给最新一轮，来回切过模�
   assert.deepEqual(fresh, [['local', 'slow-new']])
   assert.deepEqual(old, [])
 })
+
+test('机器统一显示 Orca 报的设备名，不显示配对时存的 IP；拿不到才退回原名', async () => {
+  const asked: string[][] = []
+  const readCli = (async (...args: string[]) => {
+    asked.push(args)
+    if (args[0] === 'host' && args[1] === 'name') {
+      if (args[3] === 'env-42') return { machineName: 'Akito-4090', platform: 'win32' }
+      if (args[3] === 'dead') throw new Error('offline')
+      return { machineName: 'Resonai01', platform: 'win32' }
+    }
+    if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-42') throw new Error('selector_not_found'); return {} }
+    return { environments: [{ id: 'env-42', name: '172.22.11.11' }, { id: 'dead', name: '10.0.0.9' }] }
+  }) as typeof cli
+  const make = (environment: string): Source => ({
+    load: async () => ({ rows: [row(environment)], warnings: environment === 'local' ? [] : ['慢'], observedAt: 1 }),
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, readCli, 'os-hostname')
+  await source.load(orca)
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Resonai01' })
+  await source.follow(orca, 'remote-only')
+  const remote = await source.load(orca)
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Akito-4090' })
+  assert.deepEqual(remote.warnings, ['Akito-4090 · 慢'])
+  source.setMode('all')
+  const all = await source.load(orca)
+  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Akito-4090', dead: '10.0.0.9' }, local: 'Resonai01' })
+  assert.ok(all.warnings.includes('10.0.0.9 · 慢'))
+  // 设备名查到一次就记住，不每轮刷新都问。
+  await source.load(orca)
+  assert.equal(asked.filter(a => a[0] === 'host' && a[3] === 'env-42').length, 1)
+  assert.equal(asked.filter(a => a[0] === 'host' && a.length === 2).length, 1)
+})

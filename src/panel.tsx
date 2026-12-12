@@ -151,10 +151,11 @@ export function machines(active:BoardRow[],sessions:MainSession[],showIdle:boole
   const order=Object.keys(host?.names??{}),rank=(k:string)=>k===''?-1:order.includes(k)?order.indexOf(k):order.length
   return [...list.values()].sort((a,b)=>rank(a.key)-rank(b.key))
 }
+const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
-  const toggle=()=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==group.key),...open?[group.key]:[]].slice(-100))}
+  const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
       <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'bot':'branch'} onPress={group.rows.length?toggle:undefined}>
@@ -176,11 +177,21 @@ function GroupView({group}:{group:Group}){
   </Box>
 }
 function MachineView({machine}:{machine:Machine}){
-  const page=read(loosePage)[machine.key]??0
+  const page=read(loosePage)[machine.key]??0,key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
+  const {working,stuck}=counts([...machine.groups.flatMap(g=>g.rows),...machine.loose])
   return <Stack gap="sm">
-    {machine.title&&<Box border background="muted" radius="md"><List><ListItem icon="terminal"><Text weight="semibold" size="sm">{machine.title}</Text></ListItem></List></Box>}
-    {machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
-    {machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
+    {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} icon="terminal" onPress={()=>toggleCollapsed(key,open)}>
+      <Row align="center" gap="xs">
+        <Box grow minWidth={0}><Text weight="semibold" size="sm" truncate>{machine.title}</Text></Box>
+        <Box direction="row" shrink={false} align="center" gap="xs">
+          {working>0&&<Badge tone="success">{working} {tr('在干')}</Badge>}
+          {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
+          <Text muted size="sm">{open?'▾':'▸'}</Text>
+        </Box>
+      </Row>
+    </ListItem></List></Box>}
+    {open&&machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
+    {open&&machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
   </Stack>
 }
 function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:number)=>void}){
