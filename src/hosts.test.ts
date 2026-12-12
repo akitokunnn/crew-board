@@ -150,3 +150,27 @@ test('同一台主机的读取排队，不同主机互不等待', async () => {
   await new Promise(r => setTimeout(r, 10)); gates[2](); await second
   assert.deepEqual(overlap, [])
 })
+
+test('较晚返回的旧焦点查询不能把主机切回去',async()=>{
+  const source=createHostsSource(undefined,environments)
+  let finish!:()=>void
+  const slow={...orca,host:{call:()=>new Promise(resolve=>{finish=()=>resolve({workspaces})})}} as unknown as OrcaWorkerApi
+  const old=source.follow(slow,'bot-home')
+  await source.follow(orca,'local-ws');finish();await old
+  assert.equal(source.viewKey(),'')
+})
+test('远程快速列表也标注主机，避免跳转到本机',async()=>{
+  const source=createHostsSource(()=>({open:async()=>'terminal',openPanel:async()=>{},load:async(_o,first)=>{
+    const result={rows:[row('id')],warnings:[],observedAt:1};await first?.(result);return result
+  }}),environments)
+  await source.follow(orca,'bot-home')
+  let host:string|undefined
+  await source.load(orca,async data=>{host=data.rows[0].host})
+  assert.equal(host,'env-42')
+})
+
+test('全主机模式列举主机失败不能悄悄显示本机为全部',async()=>{
+  const source=createHostsSource(()=>({load:async()=>({rows:[],warnings:[],observedAt:1}),open:async()=>'terminal',openPanel:async()=>{}}),async()=>{throw new Error('offline')})
+  source.setMode('all')
+  assert.ok((await source.load(orca)).warnings.length>0)
+})

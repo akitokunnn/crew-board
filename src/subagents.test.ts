@@ -151,3 +151,24 @@ test('行已完成但子代理还在跑：算进行中，超过一天也不隐�
   assert.equal(running(row),true);assert.equal(running({...row,subagents:[{...sub,status:'done'}]}),false)
   assert.deepEqual(visibleRows([row],now).map(r=>r.id),['done'])
 })
+
+test('同一子代理的重复记录只计一次，重派会话归到开始时对应的派活',async()=>{
+  const {attachSubagents}=await import('./subagents'),{createUsageState}=await import('./usage')
+  const usage={...createUsageState(true),sessionId:'c',first:20,last:30,spawn:{parent:'p',root:'p',name:'child',depth:1,from:0}}
+  const child={usage,provider:'codex' as const,path:'child'}
+  const task={...fixture.rows[2],transcript:'codex:p'}
+  const rows=await attachSubagents([{...task,id:'new',startedAt:40},{...task,id:'old',startedAt:10,completedAt:35,status:'done'}],[child,child],[],40)
+  assert.equal(rows[1].subagents?.length,1);assert.equal(rows[0].subagents,undefined)
+})
+
+test('父会话没有写入主记录时，监听到的子代理仍在快速扫描中出现',async()=>{
+  const home=await fixtureHome(),reader=createDispatchReader(home)
+  try{
+    await reader.load(now,[])
+    const dir=join(home,'.claude','projects','work','lost','subagents')
+    await mkdir(dir,{recursive:true})
+    await subagent(dir,'agent-missing',[reply('lost',now,'m6',300)],{description:'孤立任务'})
+    const rows=await reader.load(now,[],[],undefined,[join(dir,'agent-missing.jsonl')])
+    assert.ok(rows.some(r=>r.title==='孤立任务'))
+  }finally{await rm(home,{recursive:true,force:true})}
+})

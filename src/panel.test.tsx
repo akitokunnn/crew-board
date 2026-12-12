@@ -1,6 +1,15 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
+import {generatedText} from './i18n'
 import * as panel from './panel'
 import { fixture } from './fixtures'
+test('英文复合进度完整翻译',()=>{assert.equal(generatedText('可能已中断 · 执行命令','en'),'Possibly interrupted · Running command')})
+test('不显示 unknown 档位',()=>{assert.ok(!panel.metadata({...fixture.rows[2],model:'unknown',effort:'unknown'}).includes('unknown'))})
+test('刚开始的派活不用等分钟时钟就显示用时',async()=>{
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>fixture}}),locale:'zh-CN'})
+  const row={...fixture.rows[2],agent:'codex',model:'',effort:'',startedAt:Date.now()+1000}
+  await view.post('board.changed',{updatedAt:row.startedAt+3000,rows:[row]})
+  assert.ok(view.find({text:'Codex · 3秒 · 在干'}));await view.unmount()
+})
 test('筛选聊天、点击任务、打开报告与实时更新',async()=>{
   let opened=''
   const host=mockHost({requests:{'board.get':()=>fixture,'board.open':({id})=>{opened=id;return {ok:true}},'board.report':({id})=>({subject:'报告',body:fixture.rows.find(r=>r.id===id)?.report?.body})}})

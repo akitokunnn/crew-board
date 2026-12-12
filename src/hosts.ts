@@ -2,7 +2,7 @@ import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cli, cliOn } from './cli'
 import { CORE_KEY } from './cache'
-import { createSource, type Source } from './data'
+import { createSource, type Source, type SourceResult } from './data'
 import type { HostMode, HostView } from './protocol'
 import { t } from './i18n'
 
@@ -18,6 +18,7 @@ export type HostsSource = Source & { view(): HostView; viewKey(): string; setMod
 const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, { load: async (_now, _workspaces, rows) => rows }, `${CORE_KEY}:${environment}`)
 
 export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname()): HostsSource {
+  let focus=0
   const sources = new Map<string, Source>()
   const sourceOf = (environment: string) => { let source = sources.get(environment); if (!source) sources.set(environment, source = make(environment)); return source }
   let mode: HostMode = 'follow', current = LOCAL, names = new Map<string, string>()
@@ -52,6 +53,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。
     // 每次一行诊断日志（orca plugin logs），远程跟随不生效时看断在哪一步。
     async follow(orca, workspaceId) {
+      const request=++focus
       const rows = workspaceId ? (await orca.host.call('workspace.list')).workspaces.filter(w => w.id === workspaceId) : []
       // 同一个 ID 可能本机和配对主机各列一行（twin），有配对主机那行就认它。
       const row = rows.find(w => w.hostId?.startsWith('runtime:')) ?? rows[0]
@@ -59,28 +61,33 @@ export function createHostsSource(make = (environment: string) => environment ==
       const remote = row || !workspaceId ? undefined : await lookup(orca, workspaceId)
       const host = row ? hostOfWorkspace(row.hostId) : remote ?? current
       if (host !== LOCAL && host !== current && !remote) await environments().catch(e => orca.log(`[crew] environment list failed: ${e instanceof Error ? e.message : String(e)}`))
+      if(request!==focus)return false
       orca.log(`[crew] workspace.changed workspaceId=${workspaceId ?? '(none)'} hostIds=${rows.map(w => w.hostId ?? 'null').join(',') || `(no match${row || !workspaceId ? '' : `; paired host ${remote ?? 'none'}`})`} source=${host === LOCAL ? 'local' : `environment ${host} (${nameOf(host)})`} mode=${mode}`)
       if (host === current) return false
       current = host
       return mode === 'follow'
     },
+    localRows: (orca,rows,hints) => sourceOf(LOCAL).localRows?.(orca,rows,hints) ?? Promise.resolve(rows),
     prepare: orca => sourceOf(LOCAL).prepare?.(orca) ?? Promise.resolve(),
     async load(orca, onCore, options) {
-      const list = mode === 'all' ? [LOCAL, ...await environments().catch(() => [])] : [current]
+      const warnings:string[]=[]
+      const list = mode === 'all' ? [LOCAL, ...await environments().catch(() => {warnings.push(t('配对主机列表暂不可读'));return [...names.keys()]})] : [current]
       const results = await Promise.all(list.map(async environment => {
         try {
-          const result = await queued(environment, () => sourceOf(environment).load(orca, list.length === 1 ? onCore : undefined, environment === LOCAL ? options : undefined))
+          const tag = (row: SourceResult['rows'][number]) => ({ ...row, host: environment })
+          const first = list.length === 1 && onCore ? async (data: SourceResult) => onCore(environment === LOCAL ? data : {...data, rows:data.rows.map(tag)}) : undefined
+          const result = await queued(environment, () => sourceOf(environment).load(orca, first, environment === LOCAL ? options : undefined))
           if (environment === LOCAL) return result
           const said = result.warnings.join(' | ')
           if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
-          return { ...result, rows: result.rows.map(row => ({ ...row, host: environment })), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
+          return { ...result, rows: result.rows.map(tag), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
         } catch (e) {
           if (environment !== LOCAL) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
           if (list.length === 1) throw e
           return { rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }
         }
       }))
-      return { rows: results.flatMap(r => r.rows), warnings: results.flatMap(r => r.warnings), observedAt: Math.min(...results.map(r => r.observedAt)) }
+      return { rows: results.flatMap(r => r.rows), warnings: warnings.concat(results.flatMap(r => r.warnings)), observedAt: Math.min(...results.map(r => r.observedAt)) }
     },
     open: (orca, row) => sourceOf(row.host ?? LOCAL).open(orca, row),
     openReport: (orca, path) => sourceOf(LOCAL).openReport!(orca, path),

@@ -77,6 +77,7 @@ const copy = {
   " 不可达：": " unreachable: ",
   "跟随当前主机": "Follow current host",
   "全部主机": "All hosts",
+  "配对主机列表暂不可读": "Paired host list unavailable",
   "主机": "Host"
 } as const
 export type Language="zh"|"en"
@@ -85,4 +86,6 @@ let current=language()
 export function setLanguage(locale:string){current=language(locale)}
 export function t(key:keyof typeof copy,lang:Language=current){return lang==="zh"?key:copy[key]}
 
-export function generatedText(value:string,lang:Language){return value.split("\n").map(line=>{for(const key of ["可能已中断","正在思考","执行命令","模式：","日志："] as const){if(line.startsWith(key))return t(key,lang)+line.slice(key.length)}return line}).join("\n")}
+export function generatedText(value:string,lang:Language):string{return value.split("\n").map(line=>{
+  if(line.startsWith('可能已中断 · '))return t('可能已中断',lang)+' · '+generatedText(line.slice('可能已中断 · '.length),lang)
+  for(const key of ["可能已中断","正在思考","执行命令","模式：","日志："] as const){if(line.startsWith(key))return t(key,lang)+line.slice(key.length)}return line}).join("\n")}

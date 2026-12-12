@@ -36,3 +36,9 @@ test('超过 64MiB 的会话仍有 tokens；追加只读偏移后的完整行、
     assert.equal(last.offset,(await stat(path)).size);assert.equal(last.dispatches.get('ctx_large')?.entries.length,3);assert.equal(dispatchUsage(last,row,'codex').tokens,1500)
   }finally{await unlink(path)}
 })
+
+test('Codex 子代理只有首行时即可显示，不用等它首次回复',async()=>{
+  const path=join(process.cwd(),'.orca','test-spawn-head.jsonl')
+  await writeFile(path,'{"timestamp":1000,"type": "session_meta","payload":{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}\n')
+  try{const child=await parseTranscript(path,'codex');assert.equal(child.last,1000)}finally{await unlink(path)}
+})

@@ -122,6 +122,7 @@ test('无最终结果但启动进程已结束：后台被杀/前台返回判已�
     await writeFile(join(dir,'p.jsonl'),[
       call('go',task('r4_go'),now-7200000),result('go','Command running in background with ID: b1. Output is being written to: x',now-7200000),
       call('fg',task('前台'),now-7000000),result('fg','Exit code 1\nTraceback',now-6900000),
+      call('ps','Start-Process python -ArgumentList run_codex.py,--task,ps.md',now-60000),result('ps','',now-50000),
       call('bg',`nohup ${task('脱离')} &`,now-60000),result('bg','Command running in background with ID: b2.',now-60000),notice('bg',now-50000),
       notice('go',now-3600000),call('finish',task('r4_finish'),now-3000000),
     ].join('\n')+'\n')
@@ -129,6 +130,7 @@ test('无最终结果但启动进程已结束：后台被杀/前台返回判已�
     await writeFile(join(home,'r4_finish_codex.log'),'{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n')
     const rows=await createDispatchReader(home,undefined,async()=>{throw new Error('有记录信号时不该查进程')}).load(now,[])
     const go=rows.find(r=>r.title==='r4_go')!
+    assert.equal(rows.find(r=>r.title==='ps')?.status,'working')
     assert.equal(go.status,'done');assert.equal(go.outcome,'aborted');assert.equal(go.completedAt,now-3600000);assert.equal(go.takenOverBy,'r4_finish');assert.equal(go.reportPath,undefined)
     assert.equal(rows.find(r=>r.title==='前台')?.outcome,'aborted');assert.equal(rows.find(r=>r.title==='前台')?.takenOverBy,undefined)
     assert.equal(rows.find(r=>r.title==='脱离')?.status,'working');assert.equal(rows.find(r=>r.title==='r4_finish')?.outcome,'success')
@@ -143,5 +145,15 @@ test('记录里没有结束信号的卡住派活才查进程：命令行里已�
     assert.equal((await load('python C:/x/run_codex.py --task C:/y/crash_job.md'))[0].status,'stuck')
     assert.equal((await load(undefined))[0].status,'stuck')
     const gone=(await load('explorer.exe'))[0];assert.equal(gone.outcome,'aborted');assert.equal(gone.status,'done')
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+
+test('迁移只清掉过期的分片和日志，保留快照与当前游标',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','crew-storage-'))
+  try{
+    const removed:string[]=[]
+    const store={keys:async()=>['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0','board.snapshot.v1'],delete:async(k:string)=>{removed.push(k)},get:async()=>null,set:async()=>{}}
+    await createDispatchReader(home).load(now,[],[],store)
+    assert.deepEqual(removed,['board.local.v1.3','board.local.v5.7','board.local.logs.v1'])
   }finally{await rm(home,{recursive:true,force:true})}
 })

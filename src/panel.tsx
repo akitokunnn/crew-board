@@ -17,7 +17,7 @@ export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   const timer=setInterval(()=>set(clock,Date.now()),60000)
   ctx.subscriptions.push({dispose:()=>clearInterval(timer)})
-  const accept=(data:Snapshot)=>{const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;set(snapshot,data)}
+  const accept=(data:Snapshot)=>{const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;set(clock,Math.max(Date.now(),data.updatedAt??0));set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
   if(read(snapshot).updatedAt===null)void storage.get(SNAPSHOT_KEY).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
@@ -66,7 +66,7 @@ export function stateText(row:BoardRow,now=Date.now()){
 }
 export function metadata(row:BoardRow,now=Date.now()){
   const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent
-  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(Boolean).join(' · ')
+  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
 }
 export function formatTokens(tokens?:number){
   if(tokens===undefined)return ''

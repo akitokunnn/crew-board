@@ -176,7 +176,7 @@ function applyExecution(runs:Run[],isForeground:boolean,output:string,at:number,
 // 启动命令所在进程已退出（结果另由日志/exit 判定）。
 const ended=(runs:Run[]|undefined,at:number)=>{for(const r of runs??[])if(r.completedAt===undefined&&!r.detached)r.endedAt=at}
 // 脱离 shell 启动的派活比 shell 活得久，shell 结束不代表它结束。
-const detaches=(tool:string,cmd:string)=>/(nohup|setsid|start-process|start-job)/i.test(cmd)||/^bash$/i.test(tool)&&/(?<![&>|])&(?![&>])/.test(withoutTextBodies(cmd))
+const detaches=(tool:string,cmd:string)=>/\b(nohup|setsid|start-process|start-job)\b/i.test(cmd)||/^bash$/i.test(tool)&&/(?<![&>|])&(?![&>])/.test(withoutTextBodies(cmd))
 function ingest(state:Transcript,line:string,now:number){
   if(!/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|task-notification|session_meta|turn_context/.test(line))return
   let j:any;try{j=JSON.parse(line)}catch{return}
@@ -261,20 +261,22 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
   // v6：新增 Codex 首条输入的标题，旧游标已越过这些行，换键重读并清掉旧键。
-  const shardCount=8,keyOf=(i:number)=>`board.local.v6.${i}`,staleKeys=(i:number)=>[2,3,4,5].map(v=>`board.local.v${v}.${i}`),saved=new Map<number,string>(),logKey='board.local.logs.v2'
+  const shardCount=8,keyOf=(i:number)=>`board.local.v6.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v2'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
   let restored=false,savedLogs=''
   async function restore(store?:CacheStore){
     if(restored||!store)return;restored=true
+    // 列键后只删除旧分片，不把整份旧会话摘要读进 worker。
+    if(store.keys&&store.delete)for(const key of await store.keys().catch(()=>[])){
+      if(/^board\.local\.(v[1-5]\.\d+|logs\.v1)$/.test(key))await store.delete(key).catch(()=>{})
+    }
     for(let i=0;i<shardCount;i++){
-      for(const stale of staleKeys(i))if(await cacheGet(store,stale))await cacheSet(store,stale,null)
       const entries=await cacheGet<[string,Stored][]>(store,keyOf(i));if(!entries)continue
       for(const [path,state] of entries)transcripts.set(path,hydrate(state))
       saved.set(i,JSON.stringify(entries))
     }
-    if(await cacheGet(store,'board.local.logs.v1'))await cacheSet(store,'board.local.logs.v1',null)
     const logEntries=await cacheGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(logEntries){for(const [path,entry] of logEntries)logs.set(path,entry);savedLogs=JSON.stringify(logEntries)}
   }
   // 任务书只读一次（按 mtime 缓存）：摘要用来认出启动器起的会话，war 标记决定它归哪个 War Room。
@@ -304,10 +306,10 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
     for(let i=0;i<shardCount;i++){const sig=JSON.stringify(shards[i]);if(sig!==saved.get(i)&&await cacheSet(store,keyOf(i),shards[i]))saved.set(i,sig)}
     const logEntries=[...logs],sig=JSON.stringify(logEntries);if(sig!==savedLogs&&await cacheSet(store,logKey,logEntries))savedLogs=sig
   }
-  return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore):Promise<BoardRow[]>{
+  return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>{
     await restore(store)
     const seen=new Set<string>(),runs:Run[]=[]
-    for(const {path,provider,stat:s} of await catalog.recent(now)){
+    for(const {path,provider,stat:s} of await catalog.recent(now,hints)){
       try{seen.add(path);const state=await scanTranscript(path,provider,now,transcripts.get(path),s);transcripts.set(path,state);for(const list of state.calls.values())runs.push(...list.filter(r=>now-r.startedAt<DAY))}catch{/* 本机记录被删除/轮替 */}
     }
     for(const path of transcripts.keys())if(!seen.has(path))transcripts.delete(path)

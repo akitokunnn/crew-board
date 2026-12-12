@@ -21,10 +21,12 @@ export type TerminalAgent = { terminalId: string | null; sessionId?: string | nu
 export type History = { state?:string; entries?:{ kind:string; name?:string; state?:string }[]; limited?:boolean }
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
 export type SourceResult={rows:BoardRow[];warnings:string[];observedAt:number}
-type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore):Promise<BoardRow[]>}
+type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
 /** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果。 */
 export type LoadOptions={core?:boolean}
-export type Source = { prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
+export type Source = {
+  localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
+  prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
 const CACHE = 10*60*1000
 const LIMIT = 100
 const workspaceKey = (id:string) => id.replace(/\\/g,'/').replace(/::([A-Z]:.*)$/i,(_m,p:string)=>'::'+p.toLowerCase())
@@ -70,9 +72,9 @@ export async function inheritedLaunch(detail:Detail|undefined,lookup:(id:string)
 }
 export function mergeRow(bot: Bot, work: Work, item?: Item, link?: ItemLink, worker?: Worker, detail?: Detail, workspace?: Workspace, agent?: Agent, terminal?: TerminalAgent, activityAt?: number, observedCompletion?:number, inherited?:Launch): BoardRow {
   const effective = inherited??launchOf(detail)
-  const knownCompletion=date(link?.settledAt ?? detail?.dispatch?.completedAt)
-  const completedAt = knownCompletion ?? observedCompletion
-  const settled = isSettled(work.state) || completedAt !== undefined
+  const settled = isSettled(work.state)
+  const knownCompletion=settled?date(link?.settledAt ?? detail?.dispatch?.completedAt):undefined
+  const completedAt = settled ? knownCompletion ?? observedCompletion : undefined
   const status = settled ? 'done' : activeStatus(terminal?.state ?? agent?.state)
   const progressAt = Math.max(work.progressUpdatedAt ?? 0, date(detail?.dispatch?.progressUpdatedAt) ?? 0, work.startedAt)
   const report = link?.report ?? (link?.pr || work.pr ? { subject: t('查看 PR'), body: '', url: link?.pr ?? work.pr ?? undefined } : undefined)
@@ -113,6 +115,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   // dispatchId → worker_done 带的 reportPath；null 表示确认没有，不再查。
   const reports=new Map<string,string|null>()
   let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[]}|undefined
+  // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
+  let reading=Promise.resolve()
+  const readLocal=(orca:OrcaWorkerApi,rows:BoardRow[],hints?:string[])=>{
+    const run=reading.then(()=>local.load(clock(),lastCore?.workspaces??[],rows,orca.storage,hints))
+    reading=run.then(()=>{},()=>{})
+    return run
+  }
   const restore=(orca:OrcaWorkerApi)=>restoring??=(async()=>{
     const c=await cacheGet<CoreCache>(orca.storage,coreKey);if(!c)return
     botCache=c.botCache;botAt=c.botAt;pluginKey=c.pluginKey
@@ -148,10 +157,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     for(const x of missing){const path=found.get(x.id);if(path)reports.set(x.id,path);else if(x.at===undefined||at-x.at>60000)reports.set(x.id,null)}
   }
   return {
+    localRows:readLocal,
     async prepare(orca){await restore(orca);void findKey().catch(()=>{})},
     async load(orca,onCore,options) {
       await restore(orca)
-      if(options?.core===false&&lastCore)return {rows:await local.load(clock(),lastCore.workspaces,lastCore.rows,orca.storage),warnings:lastCore.warnings,observedAt:lastCore.observedAt}
+      if(options?.core===false&&lastCore)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt}
       const now=clock(),warnings:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let guardBudget=3
       const botsPromise=(async()=>{
@@ -178,7 +188,16 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)warnings.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
             const candidates=[...active,...done]
             // Orca 重启时在跑的 dispatch 会短暂报结束，恢复后同一个 ID 又在干：之前看到的结束时间要作废，否则一直算已完成。
-            for(const work of candidates){const id=work.dispatchId;seen.add(id);if(isSettled(work.state)&&previouslyActive.has(id)){completion.set(id,now);previouslyActive.delete(id)}else if(!isSettled(work.state)){previouslyActive.add(id);completion.delete(id)}}
+            for(const work of candidates){
+              const id=work.dispatchId
+              seen.add(id)
+              if(isSettled(work.state)){
+                if(previouslyActive.delete(id))completion.set(id,now)
+              }else{
+                if(details.get(id)?.settled){details.delete(id);reports.delete(id)}
+                previouslyActive.add(id);completion.delete(id)
+              }
+            }
             contexts.push({bot,candidates,linked})
           }catch{warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
         }
@@ -212,8 +231,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 不再一次并行起 4 个 worker-show 压 Orca；后台串行填充并优先进行中的任务。
       const all=contexts.flatMap(c=>c.candidates).sort((a,b)=>Number(isSettled(a.state))-Number(isSettled(b.state)))
       for(const w of all){
-        const d=details.get(w.dispatchId),settled=isSettled(w.state),hasSettled=contexts.some(c=>c.linked.get(w.dispatchId)?.link.settledAt)
-        if(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled)||(settled&&!hasSettled&&!d.value?.dispatch?.completedAt&&now-d.at>=CACHE))await lookup(w.dispatchId,settled,true)
+        const d=details.get(w.dispatchId),settled=isSettled(w.state)
+        if(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))await lookup(w.dispatchId,settled,true)
       }
       await findReports(contexts.flatMap(c=>c.candidates.filter(w=>isSettled(w.state)).map(w=>({id:w.dispatchId,at:c.linked.get(w.dispatchId)?.link.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)}))))
       const rows:BoardRow[]=[]
@@ -235,7 +254,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
       await persistCore(orca)
       lastCore={rows,warnings,observedAt:now,workspaces}
-      return {rows:await local.load(now,workspaces,rows,orca.storage),warnings,observedAt:now}
+      return {rows:await readLocal(orca,rows),warnings,observedAt:now}
     },
     // editor.open 只开工作区内的文件，且只在该工作区里加标签页、不切过去；先 workspace.open 才看得见。
     async openReport(orca,path){

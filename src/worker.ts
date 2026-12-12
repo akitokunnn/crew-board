@@ -1,4 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { homedir } from 'node:os'
+import { watchSessions } from './local-transcripts'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Source } from './data'
@@ -10,10 +12,11 @@ import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
 // Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们的 -wal 当「该刷新了」的提示，不读内容。
 export const orcaDataFiles=(dir=join(process.env.APPDATA??'','orca'))=>['orchestration.db-wal','bot-work.sqlite-wal','bot-items.sqlite-wal'].map(f=>join(dir,f))
 const fileSignature=async(files:string[])=>(await Promise.all(files.map(f=>stat(f).then(s=>`${s.mtimeMs}/${s.size}`,()=>'')))).join('|')
-export type WorkerOptions={files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number}
+export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number}
 
 export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOptions={}){
   const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000}=options
+  let sessions:ReturnType<typeof watchSessions>|undefined
   const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
   const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
   return {
@@ -25,7 +28,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 本机沿用原来的 key：启动时总是跟随本机，面板首屏直接读它。
       const viewKey=()=>source.viewKey?.()??'',snapshotKey=(key:string)=>key?`${SNAPSHOT_KEY}:${key}`:SNAPSHOT_KEY
       // blank 表示当前主机还没有任何数据，允许先推快速列表。
-      let blank=false
+      let blank=false,revision=0
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
@@ -47,7 +50,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const save=async()=>{
         const full=JSON.stringify(snapshot.rows),structure=structureOf(snapshot.rows),now=Date.now()
         if(full===saved.full||structure===saved.structure&&now-saved.at<saveMs)return
-        if(await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot))saved={structure,full,at:now}
+        const state=saved
+        if(await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot)&&state===saved)saved={structure,full,at:now}
       }
       function setRows(rows:BoardRow[],observedAt:number){
         for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)
@@ -55,7 +59,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       }
       // 同一台主机只跑一轮，期间再要刷新就排一轮；换了主机不等旧主机那轮读完。
       const refresh=(core:boolean):Promise<void>=>{
-        const at=viewKey()
+        const at=viewKey(),epoch=revision
         if(pending?.key===at){again=core||!!again;return pending.run}
         again=undefined
         const run:Promise<void>=(async()=>{
@@ -63,16 +67,16 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
           try{
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
-              if(stopped||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
+              if(stopped||epoch!==revision||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
               blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
             },{core})
-            if(stopped||at!==viewKey())return
+            if(stopped||epoch!==revision||at!==viewKey())return
             blank=false
             if(core)lastCoreAt=Date.now()
             setRows(result.rows,result.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
             // 推送期间可能换了主机，这份结果不能存到新主机名下。
-            await publish();if(at===viewKey())await save()
-          }catch(e){if(!stopped&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(String(e))}}
+            await publish();if(!stopped&&epoch===revision&&at===viewKey())await save()
+          }catch(e){if(!stopped&&epoch===revision&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(String(e))}}
         })().finally(()=>{
           if(pending?.run!==run)return
           pending=undefined
@@ -81,8 +85,35 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         pending={key:at,run}
         return run
       }
-      // 本机会话（tokens、外派）每 localMs 读一次；Orca CLI 只在数据文件变化或兜底间隔到了才跑。
-      const tick=async()=>{await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs);if(!stopped)later(()=>void tick(),localMs)}
+      // 文件事件只补本机行，不能等慢主机，也不能为它重复查询全部主机。
+      const changes=new Set<string>()
+      let reading=false
+      const changed=async(paths:string[]):Promise<void>=>{
+        await restored
+        if(stopped||viewKey()&&viewKey()!=='all')return
+        if(!source.localRows)return refresh(false)
+        for(const path of paths)changes.add(path)
+        if(reading)return
+        reading=true
+        const hints=[...changes]
+        changes.clear()
+        try{
+          const before=raw
+          const base=before.filter(r=>!r.host&&!r.group&&!r.id.startsWith('dispatch:')&&!r.id.startsWith('subagent:')).map(r=>({...r,subagents:undefined}))
+          const rows=await source.localRows(orca,base,hints)
+          if(stopped)return
+          if(before!==raw){for(const path of hints)changes.add(path);return}
+          const next=visibleRows([...before.filter(r=>r.host),...rows],Date.now())
+          raw=next
+          snapshot={...snapshot,updatedAt:Date.now()}
+          await publish(snapshot.error)
+          if(next===raw&&!stopped&&!snapshot.fromCache&&!snapshot.enriching)await save()
+        }catch(e){orca.log('[crew] '+String(e))}
+        finally{reading=false;if(changes.size)void changed([])}
+      }
+      if(options.home||source.localRows)sessions=watchSessions(options.home??homedir(),paths=>void changed(paths))
+      // 本机会话每 localMs 兜底；Orca CLI 在数据文件变化或兜底间隔到了才跑。
+      const tick=async()=>{sessions?.ensure();await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs);if(!stopped)later(()=>void tick(),localMs)}
       let watching:boolean|undefined,lastSig='',debounce:ReturnType<typeof setTimeout>|undefined
       const watch=async()=>{
         const sig=await fileSignature(files)
@@ -111,11 +142,12 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // updatedAt 取现在：面板只收比手上新的推送。
       const switchHost=async()=>{
         const key=viewKey();raw=[];overrides.clear();saved={structure:'',full:'',at:0}
+        const epoch=++revision;pending=undefined;again=undefined
         const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
-        if(stopped||key!==viewKey())return
+        if(stopped||key!==viewKey()||revision!==epoch)return
         blank=!cached?.updatedAt
         if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}
-        snapshot={...snapshot,rows:raw,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
+        snapshot={rows:raw,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
         await publish();void refresh(true)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
@@ -124,13 +156,15 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         if(await source.follow?.(orca,e.context?.workspaceId).catch(err=>{orca.log(`[crew] workspace.changed failed: ${err instanceof Error?err.message:String(err)}`);return false}))await switchHost()
       })
       orca.events.on('agent.status.changed',async e=>{
-        const row=raw.find(r=>r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||r.paneKey===e.paneKey));if(!row)return
-        row.status=activeStatus(e.state);row.at=e.receivedAt;row.since=e.receivedAt;overrides.set(row.id,{status:row.status,at:e.receivedAt})
+        const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)));if(!row)return
+        const status=activeStatus(e.state)
+        raw=raw.map(r=>r===row?{...r,status,at:e.receivedAt,since:e.receivedAt}:r)
+        overrides.set(row.id,{status,at:e.receivedAt})
         await publish(snapshot.error)
       })
       void restored.then(()=>{if(stopped)return;if(snapshot.updatedAt!==null)void publish();later(()=>void tick(),50);void watch()})
     },
-    deactivate(){stopped=true;for(const t of timers)clearTimeout(t);timers.clear()}
+    deactivate(){stopped=true;sessions?.close();for(const t of timers)clearTimeout(t);timers.clear()}
   }
 }
 const worker=createWorker(createHostsSource())

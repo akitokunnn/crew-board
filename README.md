@@ -29,6 +29,7 @@ Crew runs as a `trusted-worker` plugin, because it needs to read local data that
 | --- | --- |
 | Runs the local `orca` CLI | Read-only queries (`bot list`, `agent list`, `orchestration inbox`) to list workers, their status and reports. The only other calls are navigation you trigger by clicking (`terminal switch`, `plugin open`). |
 | Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`, and Codex's chat titles in `~/.codex/session_index.jsonl`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. To tell which session a dispatch launcher started, it compares a digest of the brief with the session's first message. A Codex chat with no title in `session_index.jsonl` is shown under a short title taken from its first message (the first heading, or the first line). It reads incrementally by file offset and stores no conversation text beyond that title. |
+| Watches the Claude Code and Codex session folders on Windows and macOS | New subagent logs trigger a local refresh. The 30-second scan remains available when notifications are missed or unsupported. |
 | Watches Orca's orchestration database file for changes (`stat` only) | To refresh quickly when something changes instead of polling the CLI all the time. |
 | `workspace:read`, `agent:read` | List workspaces and agent activity. |
 | `workspace:write` | Only to open a workspace, focus a terminal or open a report file when you click. |
@@ -66,6 +67,8 @@ MIT
 ## 中文说明
 
 Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。Crew-War 的 war room 里任务书第一行带 `War: <id> <名字>` 的 agent（Orca 起的、dispatch 起的，Claude Code 和 Codex 都算）连同宣布开 war 的领头会话，归到「War Room · <名字>」分组，不再出现在普通列表；没有这行的不靠猜测归组。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
+
+Windows 和 macOS 会监听 Claude Code 和 Codex 的会话目录，发现新子代理就刷新。漏掉事件时仍会每 30 秒补查。
 
 安装：`orca plugin install akitokunnn/crew-board`（需要 Orca 1.4.290 及以上）。
 

@@ -240,3 +240,60 @@ test('数据文件变了约一秒内跑 Orca 读取；没变化只读本机；�
     assert.equal(worker.posts.filter(p=>p.event==='board.changed').length,2)
   }finally{await worker.deactivate();await rm(dir,{recursive:true,force:true})}
 })
+
+test('恢复运行时废弃详情和关联中残留的结束时间',()=>{
+  const row=mergeRow({id:'b',name:'b'},{id:'w',dispatchId:'d',title:'t',agent:'codex',state:'working',startedAt:1},undefined,{kind:'dispatch',ref:'d',settledAt:2},undefined,{dispatch:{completedAt:'2026-01-01'}})
+  assert.equal(row.status,'working');assert.equal(row.completedAt,undefined)
+})
+test('已成功读过的历史详情缺结束时间也不定期重查',async()=>{
+  const state={now:Date.now(),calls:[] as string[][],detail:{dispatch:{}},works:Array.from({length:20},(_,i)=>({id:String(i),dispatchId:'ctx_'+i,title:'t',agent:'codex',state:'completed',startedAt:1}))}
+  const source=createSource(readerOf(state),()=>state.now,{load:async(_n,_w,r)=>r}),api=fakeOrca()
+  await source.load(api);state.calls=[];state.now+=660000;await source.load(api)
+  assert.equal(state.calls.filter(a=>a[1]==='worker-show').length,0)
+})
+test('新建子代理文件唤醒本地刷新，普通追加不连续唤醒，停用释放监听',async()=>{
+  if(process.platform!=='win32'&&process.platform!=='darwin')return
+  const {mkdir,appendFile}=await import('node:fs/promises')
+  const home=await mkdtemp(join(tmpdir(),'crew-events-')),dir=join(home,'.claude','projects','project','chat','subagents'),codex=join(home,'.codex','sessions')
+  await mkdir(dir,{recursive:true});await mkdir(codex,{recursive:true})
+  const calls:boolean[]=[]
+  const main=createWorker({load:async(_o,_c,opt)=>{calls.push(!!opt?.core);return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=>'terminal',openPanel:async()=>{}},{home})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms))
+  try{
+    await wait(150)
+    for(const f of [join(dir,'agent-x.jsonl'),join(codex,'rollout-x.jsonl')]){
+      calls.length=0;await writeFile(f,'{}\n');await wait(450)
+      assert.deepEqual(calls,[false])
+      await appendFile(f,'{}\n');await wait(200);assert.equal(calls.length,1)
+    }
+  }finally{await w.deactivate();await rm(home,{recursive:true,force:true})}
+})
+
+test('慢速 CLI 尚未结束也能读取刚创建的本地子代理',async()=>{
+  if(process.platform!=='win32'&&process.platform!=='darwin')return
+  const {mkdir}=await import('node:fs/promises')
+  const home=await mkdtemp(join(tmpdir(),'crew-busy-')),dir=join(home,'.codex','sessions')
+  await mkdir(dir,{recursive:true})
+  let release!:()=>void
+  const slow=new Promise<void>(resolve=>{release=resolve})
+  const source={load:async()=>{await slow;return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{},localRows:async()=>[fixture.rows[2]]}
+  const main=createWorker(source,{home})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  try{
+    await new Promise(r=>setTimeout(r,150));await writeFile(join(dir,'rollout-example.jsonl'),'{}\n')
+    await new Promise(r=>setTimeout(r,450))
+    assert.equal((await w.request('board.get')).rows[0]?.id,'work')
+  }finally{release();await w.deactivate();await rm(home,{recursive:true,force:true})}
+})
+
+test('远程行不会被本机同名终端事件改成等待',async()=>{
+  const main=createWorker({load:async()=>({rows:[],warnings:[],observedAt:1}),open:async()=>'terminal',openPanel:async()=>{}})
+  const host=mockHost({results:{'statusBar.update':{ok:true}},storage:{'board.snapshot.v1':JSON.parse(JSON.stringify({rows:[{...fixture.rows[2],host:'remote',terminalId:'t1'}],updatedAt:Date.now()}))}})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{
+    await readySnapshot(()=>w.request('board.get'))
+    await w.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
+    assert.equal((await w.request('board.get')).rows[0].status,'working')
+  }finally{await w.deactivate()}
+})

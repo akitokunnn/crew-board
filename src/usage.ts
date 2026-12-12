@@ -36,8 +36,8 @@ export function claudeTokens(usage:any):number|undefined{
   return usage.input_tokens+usage.output_tokens+(usage.cache_creation_input_tokens??0)+(usage.cache_read_input_tokens??0)
 }
 export function ingestUsage(result:Parsed,line:string,provider:Provider){
-  if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":"session_meta"|"role":"assistant"|"type":"UserMessage"|War: \d{8}/.test(line))return
-  if(provider==='claude'&&!/"type":"assistant"|"type":"attachment"|"type":"user"|"type":"custom-title"|"type":"ai-title"/.test(line))return
+  if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":\s*"(?:session_meta|UserMessage)"|"role":\s*"assistant"|War: \d{8}/.test(line))return
+  if(provider==='claude'&&!/"type":\s*"(?:assistant|attachment|user|custom-title|ai-title)"/.test(line))return
   let j:any;try{j=JSON.parse(line)}catch{return}
   if(provider==='claude'){
     if(j.sessionId)result.sessionId=j.sessionId
@@ -47,7 +47,14 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
     if(!result.child&&result.prompt===undefined&&j.type==='user'&&!j.isSidechain&&typeof j.message?.content==='string')result.prompt=promptKey(j.message.content)
   }
   // 只认第一条 session_meta：子代理会话随后还会复制父会话的 session_meta 与历史。
-  if(provider==='codex'&&j.type==='session_meta'){if(result.sessionId===undefined)codexMeta(result,j.payload);return}
+  if(provider==='codex'&&j.type==='session_meta'){
+    if(result.sessionId===undefined){
+      codexMeta(result,j.payload)
+      const at=ms(j.timestamp)
+      if(result.spawn&&Number.isFinite(at))result.first=result.last=at
+    }
+    return
+  }
   // 真正的用户输入是 UserMessage 项；response_item 里的 user 消息还混有 AGENTS.md 和环境说明。
   if(provider==='codex'&&!result.child&&j.payload?.type==='item_completed'&&j.payload.item?.type==='UserMessage')result.inputTitle??=inputTitle(messageText(j.payload.item.content))
   if(result.spawn&&typeof j.ordinal==='number'&&j.ordinal<result.spawn.from)return
