@@ -177,7 +177,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
             const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)warnings.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
             const candidates=[...active,...done]
-            for(const work of candidates){const id=work.dispatchId;seen.add(id);if(isSettled(work.state)&&previouslyActive.has(id)){completion.set(id,now);previouslyActive.delete(id)}else if(!isSettled(work.state))previouslyActive.add(id)}
+            // Orca 重启时在跑的 dispatch 会短暂报结束，恢复后同一个 ID 又在干：之前看到的结束时间要作废，否则一直算已完成。
+            for(const work of candidates){const id=work.dispatchId;seen.add(id);if(isSettled(work.state)&&previouslyActive.has(id)){completion.set(id,now);previouslyActive.delete(id)}else if(!isSettled(work.state)){previouslyActive.add(id);completion.delete(id)}}
             contexts.push({bot,candidates,linked})
           }catch{warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
         }

@@ -173,7 +173,7 @@ test('多久没动：在干取进度与活动较晚者，等待取进入等待�
   assert.equal(mergeRow(bot,work,undefined,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'done',updatedAt:now-7200000}).since,now-7200000)
   assert.equal(mergeRow(bot,{...work,state:'completed'}).since,undefined)
 })
-function readerOf(state:{now:number;works:any[];inbox?:any;calls:string[][]}){
+function readerOf(state:{now:number;works:any[];inbox?:any;detail?:any;calls:string[][]}){
   return (async(...args:string[])=>{
     state.calls.push(args)
     if(args.join(' ')==='bot list')return {bots:[{id:'b',name:'Bot'}],unreachable:[]}
@@ -181,7 +181,7 @@ function readerOf(state:{now:number;works:any[];inbox?:any;calls:string[][]}){
     if(args[1]==='work')return {items:state.works}
     if(args[1]==='item')return {items:[]}
     if(args[1]==='inbox')return state.inbox??{messages:[]}
-    if(args[1]==='worker-show')return {dispatch:{completedAt:new Date(state.now-120000).toISOString()}}
+    if(args[1]==='worker-show')return state.detail??{dispatch:{completedAt:new Date(state.now-120000).toISOString()}}
     throw new Error(args.join(' '))
   }) as typeof cli
 }
@@ -194,6 +194,16 @@ test('已结算 dispatch 只读一次收件箱取 worker_done 的 reportPath，�
   const rows=(await source.load(fakeOrca())).rows
   assert.equal(rows.find(r=>r.id==='ctx_a')?.reportPath,report);assert.equal(rows.find(r=>r.id==='ctx_b')?.reportPath,undefined)
   state.calls.length=0;await source.load(fakeOrca());assert.equal(state.calls.filter(a=>a[1]==='inbox').length,0)
+})
+test('Orca 重启时短暂报结束、随后又在干的 dispatch 回到进行中，不留在已完成',async()=>{
+  let now=Date.now()
+  const state={now,calls:[] as string[][],detail:{dispatch:{completedAt:null}},works:[{id:'w',dispatchId:'ctx_a',title:'线 A',agent:'codex',state:'working',startedAt:now-600000}]}
+  const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca()
+  await source.load(orca)
+  state.works[0].state='stopped';now+=1000;assert.equal((await source.load(orca)).rows[0].status,'done')
+  state.works[0].state='working';now+=1000
+  const row=(await source.load(orca)).rows[0]
+  assert.equal(row.status,'working');assert.equal(row.completedAt,undefined)
 })
 test('完成超过 100 条但都在 24 小时外时不提示截断',async()=>{
   const now=Date.now(),old=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'旧',agent:'codex',state:'completed',startedAt:now-3*DAY-i}))
