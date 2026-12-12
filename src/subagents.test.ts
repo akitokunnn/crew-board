@@ -1,5 +1,6 @@
 import { test, assert } from 'orca/testing'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { createDispatchReader } from './dispatch'
 import { counts, running, visibleRows, type BoardRow } from './protocol'
@@ -25,6 +26,34 @@ async function fixtureHome(){
   return home
 }
 const dispatchRow:BoardRow={...fixture.rows[2],id:'ctx_sub',sessionId:'orca-1',startedAt:now-40*MIN,at:now-40*MIN,progressAt:now-40*MIN,tokens:undefined}
+
+test('Claude 工具没有返回：会话消失后满 15 分钟判卡，活进程和恢复写入的会话不误判',async()=>{
+  const home=await fixtureHome(),registry=join(home,'.claude','sessions'),chat=join(home,'.claude','projects','work','chat','subagents')
+  try{
+    await subagent(chat,'agent-live',[reply('chat',now-15*MIN,'m5',12000,[{type:'tool_use',id:'bash',name:'Bash',input:{timeout:600000}}])],{description:'长任务'})
+    const reader=createDispatchReader(home)
+    const status=async(at:number)=>{
+      const row=visibleRows(await reader.load(at,[],[dispatchRow]),at).find(r=>r.id==='session:chat')!
+      return [row.status,row.subagents![0].status,counts([row])]
+    }
+    const live=['working','working',{working:1,stuck:0}],stale=['stuck','stuck',{working:0,stuck:1}]
+    assert.deepEqual(await status(now),live,'没有会话登记表时不推断进程已退出')
+    await mkdir(registry)
+    assert.deepEqual(await status(now-1),live)
+    assert.deepEqual(await status(now),stale)
+    const file=join(registry,`${process.pid}.json`)
+    await writeFile(file,JSON.stringify({sessionId:'chat',pid:process.pid}))
+    assert.deepEqual(await status(now+2*60*MIN),live)
+    await writeFile(file,JSON.stringify({sessionId:'other',pid:process.pid}))
+    assert.deepEqual(await status(now+2*60*MIN),stale)
+    const exited=spawnSync(process.execPath,['-e',''],{windowsHide:true})
+    assert.equal(exited.status,0)
+    await writeFile(join(registry,`${exited.pid}.json`),JSON.stringify({sessionId:'chat',pid:exited.pid}))
+    assert.deepEqual(await status(now+2*60*MIN),stale)
+    await appendFile(join(chat,'agent-live.jsonl'),toolResult('chat',now+2*60*MIN,'bash')+'\n')
+    assert.deepEqual(await status(now+2*60*MIN),live)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
 
 test('派活 worker 的子代理挂在该任务下：名字、状态、用时、最新上下文 tokens',async()=>{
   const home=await fixtureHome()

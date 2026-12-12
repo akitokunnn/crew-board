@@ -158,13 +158,13 @@ function GroupView({group}:{group:Group}){
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
       <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'bot':'branch'} onPress={group.rows.length?toggle:undefined}>
-        <Row align="center" gap="xs" wrap>
-          <Box grow minWidth={112}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
-          <Row align="center" gap="xs">
+        <Row align="center" gap="xs">
+          <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
+          <Box direction="row" shrink={false} align="center" gap="xs">
             {working>0?<Badge tone="success">{working} {tr('在干')}</Badge>:group.running&&!group.war&&<Badge tone="success">{tr('在干')}</Badge>}
             {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
             {group.rows.length>0&&<Text muted size="sm">{open?'▾':'▸'}</Text>}
-          </Row>
+          </Box>
         </Row>
       </ListItem></List>
     </Box>

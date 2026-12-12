@@ -1,7 +1,7 @@
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { t } from './i18n'
-import { DAY, groupStatus, type BoardRow, type Subagent } from './protocol'
+import { DAY, IDLE, groupStatus, type BoardRow, type Subagent } from './protocol'
 import type { Provider } from './local-transcripts'
 import type { Parsed } from './usage'
 
@@ -30,6 +30,20 @@ async function claudeSubagent(path:string,p:Parsed):Promise<[string,Subagent]|un
   let meta:SubagentMeta;try{meta=JSON.parse(await readFile(path.replace(/\.jsonl$/,'.meta.json'),'utf8'))}catch{return}
   const subagent=subagentOf(`${parentId}:${basename(path,'.jsonl')}`,p,meta);if(subagent)return [`claude:${parentId}`,subagent]
 }
+// Claude 退出时可能没有写回 tool_result。只在登记表可读时判断进程消失，信号 0 只探测 PID。
+async function liveClaudeSessions(path:string){
+  const dir=resolve(dirname(path),'../../../../sessions'),live=new Set<string>()
+  try{
+    for(const file of await readdir(dir)){
+      if(!/^\d+\.json$/.test(file))continue
+      const {pid,sessionId}=JSON.parse(await readFile(join(dir,file),'utf8'))
+      if(!Number.isSafeInteger(pid)||pid<=0||!sessionId)return
+      try{process.kill(pid,0)}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')continue}
+      live.add(sessionId)
+    }
+    return live
+  }catch{return}
+}
 // 父会话是派活 worker 时挂到子代理开始时间落在其起止区间内的那次派活；落不进任何一次就不挂（单独成会话行）。
 // 必须确有这次派活的记录：外派行没有 sessionId，不能让 undefined===undefined 把它们都当成本会话的派活。
 function ownerRow(rows:BoardRow[],key:string,parent:Parsed|undefined,startedAt:number){
@@ -55,6 +69,7 @@ function subagentRow(key:string,s:Subagent):BoardRow{
 }
 export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspaces:Workspace[],now:number,titles:Titles=new Map()):Promise<BoardRow[]>{
   const parents=new Map<string,Parsed>(),bySession=new Map<string,Map<string,Subagent>>()
+  let claudeSessions:Promise<Set<string>|undefined>|undefined
   for(const {provider,usage:p} of sessions)if(!p.child&&p.sessionId)parents.set(`${provider}:${p.sessionId}`,p)
   for(const {path,provider,usage:p} of sessions){
     if(!p.child||p.last===undefined||now-p.last>=DAY)continue
@@ -62,6 +77,10 @@ export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspa
     const found=provider==='claude'?await claudeSubagent(path,p):p.spawn?[`codex:${p.spawn.root}`,codexSubagentOf(p)] as const:undefined
     if(!found?.[1])continue
     const [key,subagent]=found,children=bySession.get(key)??new Map<string,Subagent>()
+    if(provider==='claude'&&subagent.status==='working'&&p.pending?.length&&now-p.last>=IDLE){
+      const live=await (claudeSessions??=liveClaudeSessions(path))
+      if(live&&!live.has(p.sessionId!))subagent.activityAt=p.last
+    }
     const old=children.get(subagent.id)
     if(!old||(old.completedAt??old.activityAt??old.startedAt)<=(subagent.completedAt??subagent.activityAt??subagent.startedAt))children.set(subagent.id,subagent)
     bySession.set(key,children)
