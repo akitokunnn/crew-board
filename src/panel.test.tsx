@@ -133,7 +133,7 @@ test('War Room：每个进行中的 war 一个分组，领头在前，成员不�
   try{
   assert.equal(panel.warSummary(group),'2 个 agent · 在干 1')
   assert.ok(panel.metadata(lead,now).startsWith('Claude · 领头'));assert.ok(!panel.metadata(lead,now).includes('在干'))
-  assert.ok(groupBox(view,'War Room · 问候函数 · 1 在干'));assert.ok(view.find({text:'后端块'}));assert.ok(view.find({text:'测试线'}))
+  assert.ok(groupBox(view,'War Room · 1 在干'));assert.ok(view.find({text:'后端块'}));assert.ok(view.find({text:'测试线'}))
   assert.equal(view.findAll({text:'后端块'}).length,1);assert.ok(view.find({text:'独立 review'}))
   await view.post('board.changed',{updatedAt:now+1,rows:[lead,{...leader,status:'done',completedAt:now},tester]})
   assert.equal(view.findAll({type:'Collapsible'}).length,1,'成员都完成后不再占进行中')
@@ -219,11 +219,26 @@ test('War Room 照旧单独一个框：全部成员在框里，派它们的主�
   assert.deepEqual(m.groups.map(g=>[g.title,g.rows.map(r=>r.id),g.lead]),[['War Room · 演示第一批',['t','a','d'],{title:'Bot · 主轴',running:true}]],'领头主会话不再单列一组')
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions,host})}}),locale:'zh-CN'})
   try{
-    assert.ok(groupBox(view,'War Room · 演示第一批 · 3 在干'))
+    assert.ok(groupBox(view,'War Room · 3 在干'))
     for(const t of ['A 审查','T 测试线','D 复审'])assert.equal(view.findAll({text:t}).length,1)
     assert.ok(view.find({text:'领头：Bot · 主轴 · 在干'}))
-    await view.toggle(groupBox(view,'War Room · 演示第一批 · 3 在干')!);assert.equal(view.find({text:'A 审查'}),null,'收起后只剩标题行')
+    await view.toggle(groupBox(view,'War Room · 3 在干')!);assert.equal(view.find({text:'A 审查'}),null,'收起后隐藏成员')
+    assert.equal(view.findAll({text:war.name}).length,1,'收起后房间名仍在')
     assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('长房间名独立换行，不挤占英文计数，收起和重新展开时只显示一次',async()=>{
+  const war={id:'long',name:'Final chapter · Animation, compositing and sound design review'}
+  const rows=[{...fixture.rows[2],war},{...fixture.rows[0],war}]
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows})}}),locale:'en-US'})
+  try{
+    for(const visible of [true,false,true]){
+      const header=groupBox(view,'War Room · 1 Working · 1 Stuck')
+      assert.ok(header)
+      assert.equal(view.findAll({text:war.name}).length,1)
+      assert.equal(!!view.find({text:rows[0].title}),visible)
+      await view.toggle(header!)
+    }
   }finally{await view.unmount()}
 })
 test('进行中顺序稳定：组和组内按开始时间，刷新、tokens、进度、等协调、主会话在干与否都不改顺序；卡住和等你回复置顶',()=>{

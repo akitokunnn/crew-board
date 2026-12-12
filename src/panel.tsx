@@ -151,22 +151,25 @@ export function groupTitle(group:Group){
   const {working,stuck}=counts(group.rows)
   const parts=[working&&`${working} ${tr('在干')}`,stuck&&`${stuck} ${tr('卡住')}`].filter(Boolean)
   if(!parts.length&&group.running&&!group.war)parts.push(tr('在干'))
-  return [`${group.running?'● ':''}${group.title}`,...parts].join(' · ')
+  return [`${group.running?'● ':''}${group.war?'War Room':group.title}`,...parts].join(' · ')
 }
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
+  // 原生折叠栏的标题和副标题都会截断，房间名单独排版，收起时仍可换行。
+  const name=group.war&&<Text size="sm" weight="medium">{group.war.name}</Text>
   const body=<Collapsible key={`group:${group.key}`} title={groupTitle(group)} defaultOpen={open} onChange={value=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==group.key),...value?[]:[group.key]].slice(-100))}}>
     <Stack gap="xs">
+      {name}
       {group.lead&&<Row align="center" gap="xs">{group.lead.running&&<Text tone="success" weight="semibold" size="xs">●</Text>}<Box grow minWidth={0}><Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:''}`}</Text></Box></Row>}
-      {group.rows.length>0&&<Box direction="row" gap="none"><Box width={14} shrink={false}/><Box grow minWidth={0} gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
+      {group.rows.length>0&&<Box direction="row" gap="none"><Box width={group.war?6:14} shrink={false}/><Box grow minWidth={0} gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
     </Stack>
   </Collapsible>
-  return group.war?<Box border radius="md" padding="sm" gap="xs">{body}</Box>:body
+  return group.war?<Box border="accent" radius="md" padding="sm" gap="none">{body}{!open&&name}</Box>:body
 }
 function MachineView({machine}:{machine:Machine}){
   const page=read(loosePage)[machine.key]??0
   return <Stack gap="sm">
-    {machine.title&&<Text weight="semibold" size="sm">{machine.title}</Text>}
+    {machine.title&&<Box background="muted" radius="sm" paddingX="sm" paddingY="xs"><Text weight="semibold" size="sm">{machine.title}</Text></Box>}
     {machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
     {machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
   </Stack>
