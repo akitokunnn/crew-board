@@ -1,4 +1,4 @@
-import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
+import { Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
 import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
@@ -95,13 +95,18 @@ function TaskRow({row}:{row:BoardRow}){
   const hasReport=row.status==='done'&&(!!row.report||!!row.reportPath),tokens=formatTokens(row.tokens)
   return <Box border={highlighted?tone[row.status]:false} background={highlighted?tone[row.status]:'none'} radius="sm" padding="xs" gap="none">
     <Row align="center" gap="xs">
-      <Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':row.lead&&row.group&&row.status!=='stuck'?'neutral':tone[row.status]} muted={row.status==='waiting-coordinator'||!!(row.lead&&row.group)} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text>
+      <Box width={12} shrink={false} align="center"><Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':row.lead&&row.group&&row.status!=='stuck'?'neutral':tone[row.status]} muted={row.status==='waiting-coordinator'||!!(row.lead&&row.group)} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text></Box>
       <Box grow minWidth={0}><Row align="center" gap="none"><Button variant="ghost" size="xs" tooltip={tooltip} onPress={()=>openRow(row)}>{compactTitle(row.title)}</Button></Row></Box>
     </Row>
-    <Text muted size="xs">{metadata(row,read(clock))}</Text>
-    {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&<Text muted size="xs">{tokens}</Text>}
-    {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
-    {row.subagents?.map(s=><Text key={s.id} tone={subagentTone[s.status]} muted={s.status==='done'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
+    <Box direction="row" gap="none">
+      <Box width={24} shrink={false}/>
+      <Box grow minWidth={0} gap="none">
+        <Text muted size="xs">{metadata(row,read(clock))}</Text>
+        {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&<Text muted size="xs">{tokens}</Text>}
+        {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
+        {row.subagents?.map(s=><Text key={s.id} tone={subagentTone[s.status]} muted={s.status==='done'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
+      </Box>
+    </Box>
     {read(chosen)===row.id&&read(reportDetail)&&<Box border radius="md" padding="sm" gap="xs"><Row justify="between"><Heading level={3}>{tr('报告')}</Heading><Button variant="ghost" size="xs" onPress={()=>set(chosen,null)}>{tr('关闭')}</Button></Row>{read(reportDetail)?.subject&&<Text weight="semibold">{read(reportDetail)?.subject}</Text>}{read(reportDetail)?.body&&<Text>{read(reportDetail)?.body}</Text>}{read(reportDetail)?.path&&<Text muted size="xs">{tr('报告文件：')}{read(reportDetail)?.path}</Text>}</Box>}
   </Box>
 }
@@ -146,30 +151,34 @@ export function machines(active:BoardRow[],sessions:MainSession[],showIdle:boole
   const order=Object.keys(host?.names??{}),rank=(k:string)=>k===''?-1:order.includes(k)?order.indexOf(k):order.length
   return [...list.values()].sort((a,b)=>rank(a.key)-rank(b.key))
 }
-// 组标题：名字加简短计数；主会话在跑时前面带 ●，没有派活时写「在干」。
-export function groupTitle(group:Group){
-  const {working,stuck}=counts(group.rows)
-  const parts=[working&&`${working} ${tr('在干')}`,stuck&&`${stuck} ${tr('卡住')}`].filter(Boolean)
-  if(!parts.length&&group.running&&!group.war)parts.push(tr('在干'))
-  return [`${group.running?'● ':''}${group.war?'War Room':group.title}`,...parts].join(' · ')
-}
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
-  // 原生折叠栏的标题和副标题都会截断，房间名单独排版，收起时仍可换行。
-  const name=group.war&&<Text size="sm" weight="medium">{group.war.name}</Text>
-  const body=<Collapsible key={`group:${group.key}`} title={groupTitle(group)} defaultOpen={open} onChange={value=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==group.key),...value?[]:[group.key]].slice(-100))}}>
-    <Stack gap="xs">
-      {name}
-      {group.lead&&<Row align="center" gap="xs">{group.lead.running&&<Text tone="success" weight="semibold" size="xs">●</Text>}<Box grow minWidth={0}><Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:''}`}</Text></Box></Row>}
-      {group.rows.length>0&&<Box direction="row" gap="none"><Box width={group.war?6:14} shrink={false}/><Box grow minWidth={0} gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
-    </Stack>
-  </Collapsible>
-  return group.war?<Box border="accent" radius="md" padding="sm" gap="none">{body}{!open&&name}</Box>:body
+  const {working,stuck}=counts(group.rows)
+  const toggle=()=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==group.key),...open?[group.key]:[]].slice(-100))}
+  return <Box border={group.war?'accent':false} radius="md" gap="none">
+    <Box background={group.war?'accent':'none'} radius="sm">
+      <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'bot':'branch'} onPress={group.rows.length?toggle:undefined}>
+        <Row align="center" gap="xs" wrap>
+          <Box grow minWidth={112}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
+          <Row align="center" gap="xs">
+            {working>0?<Badge tone="success">{working} {tr('在干')}</Badge>:group.running&&!group.war&&<Badge tone="success">{tr('在干')}</Badge>}
+            {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
+            {group.rows.length>0&&<Text muted size="sm">{open?'▾':'▸'}</Text>}
+          </Row>
+        </Row>
+      </ListItem></List>
+    </Box>
+    {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
+      {open&&group.lead&&<Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:''}`}</Text>}</Box>}
+    {open&&group.rows.length>0&&<Box paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
+      {group.rows.map(row=><TaskRow key={row.id} row={row}/>)}
+    </Box>}
+  </Box>
 }
 function MachineView({machine}:{machine:Machine}){
   const page=read(loosePage)[machine.key]??0
   return <Stack gap="sm">
-    {machine.title&&<Box background="muted" radius="sm" paddingX="sm" paddingY="xs"><Text weight="semibold" size="sm">{machine.title}</Text></Box>}
+    {machine.title&&<Box border background="muted" radius="md"><List><ListItem icon="terminal"><Text weight="semibold" size="sm">{machine.title}</Text></ListItem></List></Box>}
     {machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
     {machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
   </Stack>
@@ -186,12 +195,15 @@ export default function Panel(){
   const open=read(completedOpen),list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
   return <Stack gap="sm">
     <Row justify="between" align="center"><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
-    <Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/>
-    <Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/>
-    {data.error&&<Text tone="warning" size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text>}
-    {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}
+    <Box direction="row" wrap gap="xs">
+      <Box grow minWidth={164}><Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/></Box>
+      <Box grow minWidth={164}><Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/></Box>
+    </Box>
+    {data.error&&<Callout tone="warning" icon="warning"><Text size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text></Callout>}
+    {data.warnings?.map(w=><Callout tone="warning" icon="warning" key={w}><Text size="xs">{w}</Text></Callout>)}
     {read(actionNote)&&<Text muted size="xs">{read(actionNote)}</Text>}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="md">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Separator/>
     <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
       <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
     </Collapsible>
