@@ -27,6 +27,8 @@ export type LoadOptions={core?:boolean;late?:(result:SourceResult)=>Promise<void
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
+// 事项所在的 bot 聊天（主题聊天 chat、Home 聊天 home）就是那个主会话，ID 与 Orca 会话 ID 相同。
+const sessionChat=(chat?:Item['chat']):chat is NonNullable<Item['chat']>=>!!chat&&(!chat.kind||chat.kind==='chat'||chat.kind==='home')
 const CACHE = 10*60*1000
 const LIMIT = 100
 const workspaceKey = (id:string) => id.replace(/\\/g,'/').replace(/::([A-Z]:.*)$/i,(_m,p:string)=>'::'+p.toLowerCase())
@@ -181,7 +183,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)warnings.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
-            for(const {chat} of i.items)if(chat&&(!chat.kind||chat.kind==='chat')){
+            for(const {chat} of i.items)if(sessionChat(chat)){
               chatTitles.set(chat.id,`${bot.name} · ${chat.title}`)
               // 同名聊天不止一个时，没关联事项的派活不靠标题认主会话。
               const known=chatByTitle.get(chat.title);chatByTitle.set(chat.title,known===undefined||known===chat.id?chat.id:null)
@@ -226,7 +228,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       }
       // 派这条活的主会话：事项所在的聊天；没关联事项时按来源标题认，同名不止一个就不认。
       const owned=(row:BoardRow,chatByTitle:Map<string,string|null>,w:Work,item?:Item):BoardRow=>{
-        const owner=item?.chat&&(!item.chat.kind||item.chat.kind==='chat')?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
+        const owner=sessionChat(item?.chat)?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
         return owner?{...row,owner}:row
       }
       // 主会话：Orca 里正在干的 agent 会话，去掉派出去的 worker（派活记录里的会话，以及 Orca 正在运行的全部 worker）。

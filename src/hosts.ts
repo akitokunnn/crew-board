@@ -65,7 +65,8 @@ export function createHostsSource(make = (environment: string) => environment ==
     }
   }
   // 全部模式：每台主机最近一次结果；远程正在读的那一轮（慢主机不叠加新一轮）。
-  const latest = new Map<string, SourceResult>(), inflight = new Map<string, Promise<SourceResult>>(), hooked = new Set<string>()
+  // lateOf：慢主机读完时补推给哪一轮；每轮都换成自己的，切过模式后旧一轮的补推会被 worker 丢掉。
+  const latest = new Map<string, SourceResult>(), inflight = new Map<string, Promise<SourceResult>>(), lateOf = new Map<string, () => Promise<void> | undefined>()
   const merge = (list: string[], warnings: string[]): SourceResult => {
     const results = list.map(e => latest.get(e)).filter(r => r !== undefined)
     return { rows: results.flatMap(r => r.rows), sessions: results.flatMap(r => r.sessions ?? []), warnings: warnings.concat(results.flatMap(r => r.warnings)), observedAt: Math.min(Date.now(), ...results.map(r => r.observedAt)) }
@@ -91,9 +92,10 @@ export function createHostsSource(make = (environment: string) => environment ==
     const slow = list.filter(e => !done.has(e))
     for (const environment of slow) {
       // 慢主机读完后只补推一次；那时已不在全部模式就不推。
-      if (hooked.has(environment)) continue
-      hooked.add(environment)
-      void settle(environment).then(() => { hooked.delete(environment); if (mode === 'all') return options?.late?.(merge(list, warnings)) }).catch(() => {})
+      const hooked = lateOf.has(environment)
+      lateOf.set(environment, () => options?.late?.(merge(list, warnings)))
+      if (hooked) continue
+      void settle(environment).then(() => { const late = lateOf.get(environment); lateOf.delete(environment); if (mode === 'all') return late?.() }).catch(() => {})
     }
     return merge(list, warnings.concat(slow.map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
   }

@@ -354,3 +354,20 @@ test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker�
   // 标题问过一次就记住，下一轮不再问。
   calls.length=0;await source.load(fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
 })
+test('Home 聊天派出去的活也挂到 Home 主会话下（事项里 Home 的 kind 是 home）',async()=>{
+  const now=Date.now()
+  const read=(async(...args:string[])=>{
+    const cmd=args.join(' ')
+    if(cmd==='bot list')return {bots:[{id:'b',name:'42'}],unreachable:[]}
+    if(cmd==='agent list')return {agents:[{orcaSessionId:'home',kind:'chat',state:'working',title:'42'}],truncated:false}
+    if(args[1]==='work')return {items:[{id:'1',dispatchId:'d1',title:'Home 派的',agent:'codex',state:'working',startedAt:now-1000,source:{title:'Home'}}]}
+    if(args[1]==='item')return {items:[{number:1,title:'事项',chat:{id:'home',kind:'home',title:'Home'},links:[{kind:'dispatch',ref:'d1'}]}]}
+    if(args[1]==='worker-show'||args[1]==='worker-list')return {}
+    if(args[1]==='chats')return {chats:[]}
+    if(args[1]==='inbox')return {messages:[]}
+    throw new Error(cmd)
+  }) as typeof cli
+  const result=await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
+  assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','home']])
+  assert.deepEqual(result.sessions?.map(s=>[s.id,s.title]),[['home','42 · Home']])
+})

@@ -202,3 +202,25 @@ test('全部主机：慢主机不拖住本机结果，先用它上一次的数�
   release(); await new Promise(r => setTimeout(r, 10))
   assert.deepEqual(late, [['local-now', 'slow-new']])
 })
+
+test('全部主机：慢主机读完时补推给最新一轮，来回切过模式也不丢', async () => {
+  let reads = 0, release: () => void = () => {}
+  const make = (environment: string): Source => ({
+    load: async () => {
+      if (environment === 'slow' && ++reads > 1) await new Promise<void>(r => { release = r })
+      return { rows: [row(environment === 'local' ? 'local' : reads > 1 ? 'slow-new' : 'slow-old')], warnings: [], observedAt: Date.now() }
+    },
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  source.setMode('all')
+  await source.load(orca)
+  const old: string[][] = [], fresh: string[][] = []
+  await source.load(orca, undefined, { late: async r => { old.push(r.rows.map(x => x.id)) } })
+  // 期间切走再切回：worker 换了一轮，旧一轮的补推会被它丢掉，必须交给新一轮。
+  source.setMode('follow'); source.setMode('all')
+  await source.load(orca, undefined, { late: async r => { fresh.push(r.rows.map(x => x.id)) } })
+  release(); await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(fresh, [['local', 'slow-new']])
+  assert.deepEqual(old, [])
+})
