@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DAY } from './protocol'
 import { performance } from 'node:perf_hooks'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
@@ -47,6 +47,8 @@ export function createCatalog(home:string){
       known.clear();hot.clear();await discover(await walk(claude,4),'claude');await discover(await walk(codex,3),'codex');sweepAt=now
     }else{
       for(const path of await dirs(claude))await discover(await jsonls(path),'claude')
+      // 子代理记在 <项目>/<会话>/subagents/ 下；只靠补扫发现的话，几十秒就跑完的子代理整段都看不到。
+      for(const [path,provider] of [...hot])if(provider==='claude'&&dirname(dirname(path))===claude)await discover(await jsonls(join(path.slice(0,-'.jsonl'.length),'subagents')),'claude')
       for(const day of [now,now-DAY])await discover(await jsonls(join(codex,...dayPath(day))),'codex')
     }
     for(const [path,provider] of hot){

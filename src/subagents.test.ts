@@ -51,6 +51,18 @@ test('不是派活的聊天会话：子代理单独成会话行，状态随子�
     assert.deepEqual(counts(visibleRows(rows,now)),{working:3,stuck:1})
   }finally{await rm(home,{recursive:true,force:true})}
 })
+// 实机复现：聊天里新开的子代理文件要等 2 分钟一次的补扫才被发现，几十秒的子代理在跑时一直不出现。
+test('聊天里新开的子代理下一轮就出现在进行中，不等补扫',async()=>{
+  const home=await fixtureHome()
+  try{
+    const reader=createDispatchReader(home),chat=join(home,'.claude','projects','work','chat','subagents')
+    await reader.load(now,[],[])
+    await subagent(chat,'agent-new',[reply('chat',now+10000,'m6',2000)],{description:'Read docs pages',agentType:'web-fetch',spawnDepth:1})
+    const session=(await reader.load(now+30000,[],[])).find(r=>r.id==='session:chat')!
+    assert.deepEqual(session.subagents!.map(s=>[s.title,s.status]),[['剪辑宣传视频','working'],['Read docs pages','working']])
+    assert.equal(session.status,'working')
+  }finally{await rm(home,{recursive:true,force:true})}
+})
 test('会话行的子代理都结束后进入已完成，完成时间取最后一个',()=>{
   const base:BoardRow={...fixture.rows[0],id:'session:x',group:true,status:'working',subagents:[]}
   const sub={id:'a',title:'a',type:'',model:'',status:'done' as const,startedAt:now-10*MIN,completedAt:now-5*MIN,depth:1}
