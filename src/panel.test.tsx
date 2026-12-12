@@ -129,13 +129,17 @@ test('War Room：每个进行中的 war 一个分组，领头在前，成员不�
   const lead={...fixture.rows[2],id:'session:lead',title:'开 war 的聊天',agent:'claude',group:true,lead:true,war,subagents:[]}
   const leader={...fixture.rows[2],id:'leader',title:'后端块',war},tester={...fixture.rows[4],id:'tester',title:'测试线',war}
   const group={war,rows:[lead,leader,tester],active:true}
-  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[lead,leader,tester,fixture.rows[3]]})}}),view=await mount(panel,{host,locale:"zh-CN"})
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[lead,leader,{...tester,status:'working'},fixture.rows[3]]})}}),view=await mount(panel,{host,locale:"zh-CN"})
   try{
+  assert.equal(view.find({type:'Progress'})?.props.value,0)
+  await view.post('board.changed',{updatedAt:now,rows:[lead,leader,tester,fixture.rows[3]]})
+  assert.equal(view.find({type:'Progress'})?.props.value,50)
   assert.equal(panel.warSummary(group),'2 个 agent · 在干 1')
   assert.ok(panel.metadata(lead,now).startsWith('Claude · 领头'));assert.ok(!panel.metadata(lead,now).includes('在干'))
   assert.ok(groupBox(view,'layers','War Room','1 在干'));assert.ok(view.find({text:'后端块'}));assert.ok(view.find({text:'测试线'}))
   assert.equal(view.findAll({text:'后端块'}).length,1);assert.ok(view.find({text:'独立 review'}))
   await view.post('board.changed',{updatedAt:now+1,rows:[lead,{...leader,status:'done',completedAt:now},tester]})
+  assert.equal(view.find({type:'Progress'}),null)
   assert.equal(groupBox(view,'layers','War Room'),null,'成员都完成后不再占进行中')
   await view.toggle({type:'Collapsible'});assert.ok(view.find({text:'War Room · 问候函数'}))
   assert.deepEqual(view.errors,[])
@@ -273,5 +277,25 @@ test('全部主机：点机器标题收起这台机器下的全部组和派活�
     await view.press(machine()!)
     for(const text of ['远程的活','远程没归属','37 · Home'])assert.ok(view.find({text}),text)
     assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+
+test('慢读才显示占位，有缓存改为单个转圈，出错即停',async()=>{
+  const host=mockHost({requests:{'board.get':()=>({rows:[],updatedAt:null})}})
+  const view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    assert.equal(view.find({type:'Skeleton'}),null)
+    await new Promise(resolve=>setTimeout(resolve,410));await view.settled()
+    assert.equal(view.find({type:'Skeleton'})?.props.lines,2)
+    assert.equal(view.find({type:'Spinner'}),null)
+    await view.post('board.changed',{...fixture,fromCache:true,enriching:true})
+    assert.equal(view.find({type:'Skeleton'}),null)
+    assert.equal(view.findAll({type:'Spinner'}).length,1)
+    assert.ok(view.find({text:'Refactor parser'}))
+    await view.post('board.changed',{...fixture,fromCache:true,error:'offline'})
+    assert.equal(view.find({type:'Spinner'}),null)
+    assert.ok(view.find({text:'读取失败'}))
+    await view.post('board.changed',fixture)
+    assert.ok(view.find({text:'自动刷新'}))
   }finally{await view.unmount()}
 })

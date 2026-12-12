@@ -1,4 +1,4 @@
-import { Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
+import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
 import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
@@ -12,7 +12,7 @@ const chosen=atom<string|null>(null),reportDetail=atom<{subject?:string;body?:st
 const collapsed=atom<string[]>('board.collapsed',[],{persist:'plugin'}),loosePage=atom<Record<string,number>>('board.loose.page',{})
 // 点开、切主机、开报告失败时的一句轻提示：下次操作或几秒后自己消失，不常驻。
 export const notice={ms:5000}
-const actionNote=atom('')
+const actionNote=atom(''),slowRead=atom(false)
 let noteTimer:ReturnType<typeof setTimeout>|undefined
 function say(text:string){clearTimeout(noteTimer);noteTimer=undefined;set(actionNote,text);if(text)noteTimer=setTimeout(()=>{noteTimer=undefined;set(actionNote,'')},notice.ms)}
 const message=(e:unknown)=>e instanceof Error?e.message:String(e)
@@ -24,12 +24,21 @@ const stateLabel=(row:BoardRow)=>row.lead&&row.group?'':row.outcome==='aborted'?
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   const timer=setInterval(()=>set(clock,Date.now()),60000)
-  ctx.subscriptions.push({dispose:()=>{clearInterval(timer);clearTimeout(noteTimer)}})
-  const accept=(data:Snapshot)=>{const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;set(clock,Math.max(Date.now(),data.updatedAt??0));set(snapshot,data)}
+  let delay:ReturnType<typeof setTimeout>|undefined
+  function trackRead(data:Snapshot){
+    if(!data.error&&(data.updatedAt===null||data.enriching||data.fromCache)){
+      delay??=setTimeout(()=>set(slowRead,true),350)
+    }else if(delay!==undefined){
+      clearTimeout(delay);delay=undefined;set(slowRead,false)
+    }
+  }
+  trackRead(read(snapshot))
+  ctx.subscriptions.push({dispose:()=>{clearInterval(timer);clearTimeout(noteTimer);clearTimeout(delay)}})
+  const accept=(data:Snapshot)=>{if(ctx.signal.aborted)return;const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;set(clock,Math.max(Date.now(),data.updatedAt??0));trackRead(data);set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
   if(read(snapshot).updatedAt===null)void storage.get(SNAPSHOT_KEY).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
-  void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)set(snapshot,{...EMPTY,error:String(e)})})
+  void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)accept({...EMPTY,error:String(e)})})
 }
 async function openRow(row:BoardRow){
   say('')
@@ -155,6 +164,8 @@ const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
+  const members=group.war?group.rows.filter(r=>!r.lead):[]
+  const ended=members.filter(r=>!running(r)).length
   const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
@@ -170,6 +181,7 @@ function GroupView({group}:{group:Group}){
       </ListItem></List>
     </Box>
     {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
+      {members.length>=2&&<Progress label={`${tr('已结束')} ${ended} / ${members.length}`} value={100*ended/members.length}/>}
       {open&&group.lead&&<Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:''}`}</Text>}</Box>}
     {open&&group.rows.length>0&&<Box paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
       {group.rows.map(row=><TaskRow key={row.id} row={row}/>)}
@@ -204,8 +216,16 @@ export default function Panel(){
   const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),completed=rows.filter(r=>!r.war&&!running(r))
   const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id)),doneWars=wars.filter(g=>!g.active)
   const open=read(completedOpen),list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
+  const blank=!list.length&&!data.rows.length
+  const loading=read(slowRead)
+  const status=data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')
   return <Stack gap="sm">
-    <Row justify="between" align="center"><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
+    <Row justify="between" align="center"><Box grow minWidth={0}><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading></Box>
+      <Box direction="row" align="center" shrink={false} gap="xs">
+        {loading&&!blank&&<Spinner label={status} labelHidden/>}
+        <Text muted size="xs">{status}</Text>
+      </Box>
+    </Row>
     <Box direction="row" wrap gap="xs">
       <Box grow minWidth={164}><Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/></Box>
       <Box grow minWidth={164}><Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/></Box>
@@ -213,7 +233,7 @@ export default function Panel(){
     {data.error&&<Callout tone="warning" icon="warning"><Text size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text></Callout>}
     {data.warnings?.map(w=><Callout tone="warning" icon="warning" key={w}><Text size="xs">{w}</Text></Callout>)}
     {read(actionNote)&&<Text muted size="xs">{read(actionNote)}</Text>}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:loading&&blank?<Skeleton lines={2} label={tr('正在读取任务…')}/>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Separator/>
     <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
       <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
