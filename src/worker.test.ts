@@ -1,5 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createWorker } from './worker'
+import { createWorker, barText } from './worker'
 import { fixture } from './fixtures'
 import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
 import type { cli } from './cli'
@@ -123,7 +123,7 @@ test('事件即时变黄并更新状态栏，跳转不发送消息',async()=>{
   assert.equal('report' in initial.rows[0],false)
   await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
   assert.equal((await worker.request('board.get')).rows[0].status,'waiting-person')
-  assert.ok(host.callsOf('statusBar.update').some(c=>JSON.stringify(c).includes('1 在干 · 0 卡住')&&JSON.stringify(c).includes('accent')))
+  assert.ok(host.callsOf('statusBar.update').some(c=>JSON.stringify(c).includes('"text":"1 在干"')&&JSON.stringify(c).includes('accent')))
   assert.ok(host.callsOf('statusBar.update').every(c=>JSON.stringify(c).includes('accent')))
   await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'done',receivedAt:Date.now()})
   const coord=(await worker.request('board.get')).rows[0];assert.equal(coord.status,'waiting-coordinator');assert.equal(counts([coord]).working,0)
@@ -296,4 +296,61 @@ test('远程行不会被本机同名终端事件改成等待',async()=>{
     await w.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
     assert.equal((await w.request('board.get')).rows[0].status,'working')
   }finally{await w.deactivate()}
+})
+
+test('状态栏写「主会话 + 派出去的 在干」，只有一类写总数，卡住为 0 不写',()=>{
+  assert.equal(barText(4,10,0,'','zh'),'4 + 10 在干')
+  assert.equal(barText(4,0,0,'','zh'),'4 在干')
+  assert.equal(barText(0,10,2,'','zh'),'10 在干 · 2 卡住')
+  assert.equal(barText(0,0,0,'','zh'),'0 在干')
+  assert.equal(barText(1,2,1,'*','zh'),'1 + 2* 在干 · 1* 卡住')
+  assert.equal(barText(4,10,2,'','en'),'4 + 10 Working · 2 Stuck')
+})
+test('主会话计入状态栏并有悬停细分，事件报停立即减掉，新会话开始干会重读',async()=>{
+  const rows=[{...fixture.rows[2],sessionId:'w1',report:undefined}],sessions=[{id:'home',title:'Bot · Home',paneKey:'pane-home'},{id:'topic',title:'Bot · 主题',paneKey:'pane-topic'}]
+  let loads=0
+  const main=createWorker({load:async()=>{loads++;return {rows,sessions,warnings:[],observedAt:Date.now()-60000}},open:async()=>'terminal',openPanel:async()=>{}},{files:[],recheckMs:50})
+  const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  const bar=()=>host.callsOf('statusBar.update').at(-1) as {text:string;tooltip:string}|undefined
+  try{
+    for(let i=0;i<100&&!bar()?.text.includes('+');i++)await new Promise(r=>setTimeout(r,10))
+    assert.equal(bar()?.text,'2 + 1 在干');assert.ok(bar()?.tooltip.startsWith('2 个主会话在跑，派出去 1 个；'))
+    await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane-topic',state:'done',receivedAt:Date.now()})
+    assert.equal(bar()?.text,'1 + 1 在干');assert.deepEqual((await worker.request('board.get')).sessions?.map(s=>s.id),['home'])
+    // 读取比停下更早开始：结果里还算在干的这个会话不能回来。
+    const before=loads;await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane-new',state:'working',receivedAt:Date.now()})
+    for(let i=0;i<100&&loads===before;i++)await new Promise(r=>setTimeout(r,20))
+    assert.ok(loads>before);await new Promise(r=>setTimeout(r,20))
+    assert.deepEqual((await worker.request('board.get')).sessions?.map(s=>s.id),['home'])
+  }finally{await worker.deactivate()}
+})
+test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker；派活按事项聊天挂到主会话，Home 标题问 bot chats',async()=>{
+  const now=Date.now(),calls:string[][]=[]
+  const read=(async(...args:string[])=>{
+    calls.push(args)
+    const cmd=args.join(' ')
+    if(cmd==='bot list')return {bots:[{id:'b',name:'42'}],unreachable:[]}
+    if(cmd==='agent list')return {agents:[
+      {orcaSessionId:'home',kind:'chat',state:'working',paneKey:'p-home',title:'42',workspace:'42'},
+      {orcaSessionId:'topic',kind:'chat',state:'done',title:'42',workspace:'42'},
+      {orcaSessionId:'w1',kind:'chat',state:'working',title:'42'},
+      {orcaSessionId:'other',kind:'chat',state:'working',title:'42'},
+      {orcaSessionId:'mine',kind:'chat',state:'working',title:'自己开的会话',workspace:'main'}],truncated:false}
+    if(args[1]==='work')return {items:[
+      {id:'1',dispatchId:'d1',title:'挂在主题下',agent:'codex',state:'working',startedAt:now-1000,source:{title:'派活看板'}},
+      {id:'2',dispatchId:'d2',title:'按来源标题',agent:'codex',state:'working',startedAt:now-1000,source:{title:'派活看板'}},
+      {id:'3',dispatchId:'d3',title:'没有主会话',agent:'codex',state:'working',startedAt:now-1000}]}
+    if(args[1]==='item')return {items:[{number:1,title:'事项',chat:{id:'topic',kind:'chat',title:'派活看板'},links:[{kind:'dispatch',ref:'d1'}]}]}
+    if(args[1]==='worker-show')return args[3]==='d1'?{terminalResource:{endpointIncarnation:'structured:w1'}}:{}
+    if(args[1]==='worker-list')return {workers:[{resource:{endpointIncarnation:'structured:other'}}]}
+    if(args[1]==='chats')return {chats:[{id:'home',title:'Home'},{id:'topic',title:'派活看板'}]}
+    if(args[1]==='inbox')return {messages:[]}
+    throw new Error(cmd)
+  }) as typeof cli
+  const source=createSource(read,()=>now,{load:async(_n,_w,rows)=>rows})
+  const result=await source.load(fakeOrca())
+  assert.deepEqual(result.sessions,[{id:'home',title:'42 · Home',paneKey:'p-home'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
+  assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','topic'],['d2','topic'],['d3',undefined]])
+  // 标题问过一次就记住，下一轮不再问。
+  calls.length=0;await source.load(fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
 })

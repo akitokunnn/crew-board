@@ -78,7 +78,10 @@ const copy = {
   "跟随当前主机": "Follow current host",
   "全部主机": "All hosts",
   "配对主机列表暂不可读": "Paired host list unavailable",
-  "主机": "Host"
+  "主机": "Host",
+  "{} 个主会话在跑，派出去 {} 个": "Main sessions running: {}; dispatched: {}",
+  "；": "; ",
+  " 读取较慢，稍后补上": " slow to respond; will fill in"
 } as const
 export type Language="zh"|"en"
 export function language(locale=Intl.DateTimeFormat().resolvedOptions().locale):Language{return locale.toLowerCase().startsWith("zh")?"zh":"en"}

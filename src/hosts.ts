@@ -2,7 +2,7 @@ import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cli, cliOn } from './cli'
 import { CORE_KEY } from './cache'
-import { createSource, type Source, type SourceResult } from './data'
+import { createSource, type LoadOptions, type Source, type SourceResult } from './data'
 import type { HostMode, HostView } from './protocol'
 import { t } from './i18n'
 
@@ -17,7 +17,10 @@ export type HostsSource = Source & { view(): HostView; viewKey(): string; setMod
 // 远程主机只读它的 Orca CLI（--environment），本机会话文件（dispatch 外派、子代理）只属于本机。
 const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, { load: async (_now, _workspaces, rows) => rows }, `${CORE_KEY}:${environment}`)
 
-export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname()): HostsSource {
+// 全部模式下本机读完后，最多再等远程主机这么久；没读完的先用它上一次的结果，读完再补推。
+const GRACE = 500
+
+export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname(), graceMs = GRACE): HostsSource {
   let focus=0
   const sources = new Map<string, Source>()
   const sourceOf = (environment: string) => { let source = sources.get(environment); if (!source) sources.set(environment, source = make(environment)); return source }
@@ -46,8 +49,56 @@ export function createHostsSource(make = (environment: string) => environment ==
     queues.set(environment, run.catch(() => {}))
     return run
   }
+  // 读一台主机：远程的行和主会话打上主机标记，警告前面加主机名。
+  const readOne = async (orca: OrcaWorkerApi, environment: string, first?: (data: SourceResult) => Promise<void>, options?: LoadOptions): Promise<SourceResult> => {
+    const tag = <T>(row: T) => ({ ...row, host: environment })
+    const tagged = (data: SourceResult): SourceResult => environment === LOCAL ? data : { ...data, rows: data.rows.map(tag), sessions: data.sessions?.map(tag) }
+    try {
+      const result = await queued(environment, () => sourceOf(environment).load(orca, first && (data => first(tagged(data))), environment === LOCAL ? options : undefined))
+      if (environment === LOCAL) return result
+      const said = result.warnings.join(' | ')
+      if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
+      return { ...tagged(result), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
+    } catch (e) {
+      if (environment !== LOCAL) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
+      throw e
+    }
+  }
+  // 全部模式：每台主机最近一次结果；远程正在读的那一轮（慢主机不叠加新一轮）。
+  const latest = new Map<string, SourceResult>(), inflight = new Map<string, Promise<SourceResult>>(), hooked = new Set<string>()
+  const merge = (list: string[], warnings: string[]): SourceResult => {
+    const results = list.map(e => latest.get(e)).filter(r => r !== undefined)
+    return { rows: results.flatMap(r => r.rows), sessions: results.flatMap(r => r.sessions ?? []), warnings: warnings.concat(results.flatMap(r => r.warnings)), observedAt: Math.min(Date.now(), ...results.map(r => r.observedAt)) }
+  }
+  const readAll = async (orca: OrcaWorkerApi, onCore: ((data: SourceResult) => Promise<void>) | undefined, options: LoadOptions | undefined) => {
+    const warnings: string[] = []
+    const list = [LOCAL, ...await environments().catch(() => { warnings.push(t('配对主机列表暂不可读')); return [...names.keys()] })]
+    const settle = (environment: string) => {
+      const running = environment === LOCAL ? undefined : inflight.get(environment)
+      if (running) return running
+      // 本机的快速列表先合上其他主机上一次的结果推出去。
+      const first = environment === LOCAL && onCore ? (data: SourceResult) => { latest.set(LOCAL, data); return onCore(merge(list, warnings)) } : undefined
+      const run = readOne(orca, environment, first, options)
+        .catch(e => ({ rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }))
+        .then(result => { latest.set(environment, result); return result })
+        .finally(() => { if (inflight.get(environment) === run) inflight.delete(environment) })
+      if (environment !== LOCAL) inflight.set(environment, run)
+      return run
+    }
+    const done = new Set<string>(), runs = list.map(environment => settle(environment).then(() => { done.add(environment) }))
+    await runs[0]
+    await Promise.race([Promise.all(runs), new Promise(r => setTimeout(r, graceMs))])
+    const slow = list.filter(e => !done.has(e))
+    for (const environment of slow) {
+      // 慢主机读完后只补推一次；那时已不在全部模式就不推。
+      if (hooked.has(environment)) continue
+      hooked.add(environment)
+      void settle(environment).then(() => { hooked.delete(environment); if (mode === 'all') return options?.late?.(merge(list, warnings)) }).catch(() => {})
+    }
+    return merge(list, warnings.concat(slow.map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
+  }
   return {
-    view: () => ({ mode, name: mode === 'all' ? undefined : nameOf(current) }),
+    view: () => mode === 'all' ? { mode, names: Object.fromEntries(names) } : { mode, name: nameOf(current) },
     viewKey: () => mode === 'all' ? 'all' : current === LOCAL ? '' : current,
     setMode(next) { const changed = next !== mode; mode = next; return changed },
     // 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区一样会走到这里。
@@ -69,26 +120,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     },
     localRows: (orca,rows,hints) => sourceOf(LOCAL).localRows?.(orca,rows,hints) ?? Promise.resolve(rows),
     prepare: orca => sourceOf(LOCAL).prepare?.(orca) ?? Promise.resolve(),
-    async load(orca, onCore, options) {
-      const warnings:string[]=[]
-      const list = mode === 'all' ? [LOCAL, ...await environments().catch(() => {warnings.push(t('配对主机列表暂不可读'));return [...names.keys()]})] : [current]
-      const results = await Promise.all(list.map(async environment => {
-        try {
-          const tag = (row: SourceResult['rows'][number]) => ({ ...row, host: environment })
-          const first = list.length === 1 && onCore ? async (data: SourceResult) => onCore(environment === LOCAL ? data : {...data, rows:data.rows.map(tag)}) : undefined
-          const result = await queued(environment, () => sourceOf(environment).load(orca, first, environment === LOCAL ? options : undefined))
-          if (environment === LOCAL) return result
-          const said = result.warnings.join(' | ')
-          if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
-          return { ...result, rows: result.rows.map(tag), warnings: result.warnings.map(w => `${nameOf(environment)} · ${w}`) }
-        } catch (e) {
-          if (environment !== LOCAL) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
-          if (list.length === 1) throw e
-          return { rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }
-        }
-      }))
-      return { rows: results.flatMap(r => r.rows), warnings: warnings.concat(results.flatMap(r => r.warnings)), observedAt: Math.min(...results.map(r => r.observedAt)) }
-    },
+    load: (orca, onCore, options) => mode === 'all' ? readAll(orca, onCore, options) : readOne(orca, current, onCore, options),
     open: (orca, row) => sourceOf(row.host ?? LOCAL).open(orca, row),
     openReport: (orca, path) => sourceOf(LOCAL).openReport!(orca, path),
     openPanel: () => sourceOf(LOCAL).openPanel()

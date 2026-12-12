@@ -21,11 +21,16 @@ export type BoardRow = {
   group?: boolean;
   /** 来自哪个配对的远程 Orca（环境 ID）；本机的行没有。 */
   host?: string;
+  /** 派出这条活的主会话（Orca 会话 ID，来自事项所在的聊天）。 */
+  owner?: string;
 }
+/** 正在跑的主会话：bot 的聊天（Home、主题聊天）和主人直接开的 agent 会话，不含派出去的 worker。 */
+export type MainSession = { id: string; title: string; paneKey?: string; host?: string }
 /** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
 export type HostMode = 'follow' | 'all'
-export type HostView = { mode: HostMode; name?: string }
-export type Snapshot = { rows: BoardRow[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
+/** names：全部模式下配对主机的环境 ID → 名字，用来标出远程主会话在哪台。 */
+export type HostView = { mode: HostMode; name?: string; names?: Record<string, string> }
+export type Snapshot = { rows: BoardRow[]; sessions?: MainSession[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
 export const DAY = 24 * 60 * 60 * 1000
 export const IDLE = 15 * 60 * 1000

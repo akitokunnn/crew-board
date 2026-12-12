@@ -14,7 +14,7 @@
     "commands": [{ "id":"board.open", "title":"Open Crew / 打开 Crew" }],
     "events": [{ "on":"agent.status.changed" },{ "on":"workspace.changed" }],
     "statusBarItems": [
-      { "id":"working", "icon":"bot", "text":"— Working · — Stuck / — 在干 · — 卡住", "tone":"accent", "command":"board.open", "tooltip":"View all dispatched tasks / 查看所有派出的任务" }
+      { "id":"working", "icon":"bot", "text":"— Working / — 在干", "tone":"accent", "command":"board.open", "tooltip":"View all dispatched tasks / 查看所有派出的任务" }
     ]
   }
 }

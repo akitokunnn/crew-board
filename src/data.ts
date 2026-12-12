@@ -1,7 +1,7 @@
 import { t } from './i18n'
 import { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { BoardRow, Report } from './protocol'
+import type { BoardRow, MainSession, Report } from './protocol'
 import { DAY, IDLE, activeStatus, isSettled } from './protocol'
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
@@ -11,19 +11,19 @@ import { CORE_KEY,cacheGet,cacheSet,type CacheStore } from './cache'
 type Bot = { id: string; name: string; server?: { name: string; on: string } }
 export type Work = { id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
 export type ItemLink = { kind: string; ref: string; latest?: string | null; settledAt?: number | null; state?: string; report?: Report | null; reason?: string | null; pr?: string | null }
-export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
+export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string; kind?: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
 export type Worker = { dispatchId?:string; agentTerminalHandle?: string; resource?: { worktreeId?: string; endpointIncarnation?: string }; projection?: { provider?: { id?: string; model?: string }; workspace?: { id?: string } } }
 export type Launch = {model?:string|null;effort?:string|null;speed?:string|null}
 export type Detail = { dispatch?: { assigneePaneKey?: string; completedAt?: string | null; progressNote?: string; progressUpdatedAt?: string | number; followUpOf?:string|null }; worker?: { agentTerminalHandle?:string; worktreeId?:string; startOptions?: { launch?: { effective?: Launch } } }; projection?:Worker['projection']; terminalResource?: { worktreeId?:string; endpointIncarnation?:string; terminalHandle?:string } }
-export type Agent = { orcaSessionId: string; paneKey?: string; state?: string; updatedAt?: number; kind?: string; worktreeId?:string; title?:string }
+export type Agent = { orcaSessionId: string; paneKey?: string; state?: string; updatedAt?: number; kind?: string; worktreeId?:string; title?:string; workspace?:string }
 export type Workspace = { id: string; name: string; branch: string | null; path?: string; projectId?: string | null }
 export type TerminalAgent = { terminalId: string | null; sessionId?: string | null; state: string; stateStartedAt: number }
 export type History = { state?:string; entries?:{ kind:string; name?:string; state?:string }[]; limited?:boolean }
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
-export type SourceResult={rows:BoardRow[];warnings:string[];observedAt:number}
+export type SourceResult={rows:BoardRow[];warnings:string[];observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果。 */
-export type LoadOptions={core?:boolean}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；late：全部主机模式下慢主机晚到时补推合并结果。 */
+export type LoadOptions={core?:boolean;late?:(result:SourceResult)=>Promise<void>}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -114,7 +114,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   const details=new Map<string,CachedDetail>(),completion=new Map<string,number>(),previouslyActive=new Set<string>()
   // dispatchId → worker_done 带的 reportPath；null 表示确认没有，不再查。
   const reports=new Map<string,string|null>()
-  let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[]}|undefined
+  let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[];sessions:MainSession[]}|undefined
+  // 聊天 ID → 「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
+  const chatTitles=new Map<string,string>(),looked=new Set<string>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
   let reading=Promise.resolve()
   const readLocal=(orca:OrcaWorkerApi,rows:BoardRow[],hints?:string[])=>{
@@ -161,7 +163,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     async prepare(orca){await restore(orca);void findKey().catch(()=>{})},
     async load(orca,onCore,options) {
       await restore(orca)
-      if(options?.core===false&&lastCore)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt}
+      if(options?.core===false&&lastCore)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
       const now=clock(),warnings:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let guardBudget=3
       const botsPromise=(async()=>{
@@ -172,13 +174,18 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{
-        const contexts:{bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>}[]=[]
+        const contexts:{bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}[]=[]
         for(const bot of await botsPromise){
           try{
             const [w,i]=await Promise.all([readCli<{items:Work[]}>('bot','work','list','--bot',bot.id),readCli<{items:Item[];nextCursor?:string}>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(()=>{warnings.push(`${bot.name}${t(' 报告关联暂不可读')}`);return {items:[],nextCursor:undefined}})])
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)warnings.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
-            const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId))
+            const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
+            for(const {chat} of i.items)if(chat&&(!chat.kind||chat.kind==='chat')){
+              chatTitles.set(chat.id,`${bot.name} · ${chat.title}`)
+              // 同名聊天不止一个时，没关联事项的派活不靠标题认主会话。
+              const known=chatByTitle.get(chat.title);chatByTitle.set(chat.title,known===undefined||known===chat.id?chat.id:null)
+            }
             for(const item of i.items)for(const link of item.links)if(link.kind==='dispatch'){
               if(link.latest)linked.set(link.latest,{item,link});if(!link.latest||!existing.has(link.latest))linked.set(link.ref,{item,link})
             }
@@ -198,7 +205,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
                 previouslyActive.add(id);completion.delete(id)
               }
             }
-            contexts.push({bot,candidates,linked})
+            contexts.push({bot,candidates,linked,chatByTitle})
           }catch{warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
         }
         return contexts
@@ -217,11 +224,33 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const progressAt=Math.max(w.progressUpdatedAt??0,date(d?.dispatch?.progressUpdatedAt)??0,w.startedAt)
         return {d,worker,sessionId,agent,workspace,progressAt}
       }
+      // 派这条活的主会话：事项所在的聊天；没关联事项时按来源标题认，同名不止一个就不认。
+      const owned=(row:BoardRow,chatByTitle:Map<string,string|null>,w:Work,item?:Item):BoardRow=>{
+        const owner=item?.chat&&(!item.chat.kind||item.chat.kind==='chat')?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
+        return owner?{...row,owner}:row
+      }
+      // 主会话：Orca 里正在干的 agent 会话，去掉派出去的 worker（派活记录里的会话，以及 Orca 正在运行的全部 worker）。
+      let workerSessions:Promise<Set<string>>|undefined
+      const mainSessions=async(rows:BoardRow[],titled:boolean):Promise<MainSession[]>=>{
+        const dispatched=new Set(rows.flatMap(r=>[r.sessionId,r.paneKey]).filter(Boolean))
+        let live=agents.filter(a=>a.state==='working'&&!dispatched.has(a.orcaSessionId)&&!(a.paneKey&&dispatched.has(a.paneKey)))
+        if(!live.length)return []
+        workerSessions??=readCli<{workers?:{resource?:{endpointIncarnation?:string|null}}[]}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100')
+          .then(r=>new Set((r.workers??[]).map(w=>w.resource?.endpointIncarnation??'').filter(x=>x.startsWith('structured:')).map(x=>x.slice(11))),()=>new Set<string>())
+        const busy=await workerSessions;live=live.filter(a=>!busy.has(a.orcaSessionId))
+        // agent list 里 bot 聊天的标题是 bot 名；Home 这类没有事项的聊天，标题要问 bot chats。
+        const unknown=live.filter(a=>!chatTitles.has(a.orcaSessionId)&&!looked.has(a.orcaSessionId))
+        if(titled&&unknown.length){
+          for(const a of unknown)looked.add(a.orcaSessionId)
+          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,`${bot.name} · ${c.title}`)}catch{/* 标题退回 agent list 的 */}}
+        }
+        return live.map(a=>({id:a.orcaSessionId,title:chatTitles.get(a.orcaSessionId)||a.title||a.workspace||t('未命名会话'),paneKey:a.paneKey}))
+      }
       const withReport=(row:BoardRow)=>{const path=row.status==='done'?reports.get(row.id):undefined;return path&&existsSync(path)?{...row,reportPath:path}:row}
       // 第一帧只依赖 Orca 快速列表；不等 worker-show、首发回溯和本机会话文件。
       if(onCore){
-        const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value)))})))
-        await onCore({rows:quick,warnings:[...warnings],observedAt:now})
+        const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked,chatByTitle})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return owned(withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value))),chatByTitle,w,a?.item)})))
+        await onCore({rows:quick,warnings:[...warnings],observedAt:now,sessions:await mainSessions(quick,false)})
       }
       const lookup=async(id:string,settled:boolean,force=false)=>{
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
@@ -236,7 +265,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       }
       await findReports(contexts.flatMap(c=>c.candidates.filter(w=>isSettled(w.state)).map(w=>({id:w.dispatchId,at:c.linked.get(w.dispatchId)?.link.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)}))))
       const rows:BoardRow[]=[]
-      for(const {bot,candidates,linked} of contexts)for(const w of candidates){
+      for(const {bot,candidates,linked,chatByTitle} of contexts)for(const w of candidates){
         const {d,worker,sessionId,agent,workspace,progressAt}=current(w);let terminal:TerminalAgent|undefined
         if(workspace&&!sessionId&&!isSettled(w.state)&&agent){
           if(!terminalByWorkspace.has(workspace.id)){try{terminalByWorkspace.set(workspace.id,(await orca.host.call('agents.list',{workspaceId:workspace.id})).agents)}catch{terminalByWorkspace.set(workspace.id,[])}}
@@ -249,12 +278,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           activityAt=activityEvidence(agent,progressAt,now,history)
         }
         const association=linked.get(w.dispatchId),config=await inheritedLaunch(d,id=>lookup(id,true))
-        rows.push(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminal,activityAt,completion.get(w.dispatchId),config)))
+        rows.push(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminal,activityAt,completion.get(w.dispatchId),config)),chatByTitle,w,association?.item))
       }
       for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
       await persistCore(orca)
-      lastCore={rows,warnings,observedAt:now,workspaces}
-      return {rows:await readLocal(orca,rows),warnings,observedAt:now}
+      const sessions=await mainSessions(rows,true)
+      lastCore={rows,warnings,observedAt:now,workspaces,sessions}
+      return {rows:await readLocal(orca,rows),warnings,observedAt:now,sessions}
     },
     // editor.open 只开工作区内的文件，且只在该工作区里加标签页、不切过去；先 workspace.open 才看得见。
     async openReport(orca,path){

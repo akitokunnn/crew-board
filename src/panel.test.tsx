@@ -148,3 +148,28 @@ test('标题显示当前主机名，切换「全部主机」发给 worker',async
   assert.ok(view.find({text:'Crew'}));assert.equal(view.find({text:'Crew · Studio'}),null)
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
+test('进行中按主会话分组：在跑的带 ● 和在干，停了的保留小标题不带 ●，没主会话的派活照常列',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2]
+  const a={...base,id:'a',title:'迁移源码版',owner:'topic',chat:'42 · 换盘'},b={...base,id:'b',title:'清理缓存',owner:'topic',chat:'42 · 换盘'}
+  const c={...base,id:'c',title:'复核后收尾',owner:'gone',chat:'Merumeria · 测试代码隔离'},d={...base,id:'d',title:'外派任务',agent:'dispatch·codex'}
+  const sessions=[{id:'topic',title:'42 · 换盘'},{id:'home',title:'42 · Home'}]
+  const {lanes:groups,loose}=panel.lanes([a,c,b,d],sessions,true)
+  assert.deepEqual(groups.map(l=>[l.title,l.running,l.rows.map(r=>r.id)]),[['42 · 换盘',true,['a','b']],['Merumeria · 测试代码隔离',false,['c']],['42 · Home',true,[]]])
+  assert.deepEqual(loose.map(r=>r.id),['d'])
+  // 筛了聊天时，没派活的主会话不占行；全部主机时远程的小标题带主机名。
+  assert.equal(panel.lanes([a],sessions,false).lanes.length,1)
+  assert.equal(panel.lanes([],[{id:'home',title:'37 · Home',host:'env'}],true,{mode:'all',names:{env:'Studio'}}).lanes[0].title,'37 · Home · Studio')
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[a,b,c,d],sessions})}}),view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    assert.ok(view.find({text:'42 · 换盘 · 在干'}));assert.ok(view.find({text:'42 · Home · 在干'}));assert.ok(view.find({text:'Merumeria · 测试代码隔离'}))
+    assert.ok(view.find({text:'迁移源码版'}));assert.ok(view.find({text:'外派任务'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    // 只有在跑的主会话、没有派活时也不显示「没有在跑」。
+    await view.post('board.changed',{updatedAt:now+1,rows:[],sessions:[sessions[1]]})
+    assert.ok(view.find({text:'42 · Home · 在干'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('English lane headings',async()=>{
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'42 · Home'}]})}}),locale:'en-US'})
+  try{assert.ok(view.find({text:'42 · Home · Working'}))}finally{await view.unmount()}
+})

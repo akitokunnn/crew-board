@@ -29,7 +29,7 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   const make = (environment: string): Source => {
     made.push(environment)
     return {
-      load: async () => { if (environment === 'gone') throw new Error('offline'); return { rows: [row(environment)], warnings: environment === 'local' ? [] : ['慢'], observedAt: 1 } },
+      load: async () => { if (environment === 'gone') throw new Error('offline'); return { rows: [row(environment)], sessions: [{ id: 'chat', title: 'Bot · Home' }], warnings: environment === 'local' ? [] : ['慢'], observedAt: 1 } },
       open: async () => { opened.push(environment); return 'workspace' },
       openPanel: async () => {}
     }
@@ -51,15 +51,18 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
   const remote = await source.load(orca)
   assert.deepEqual(remote.rows.map(r => [r.id, r.host]), [['env-42', 'env-42']])
+  assert.deepEqual(remote.sessions, [{ id: 'chat', title: 'Bot · Home', host: 'env-42' }])
   assert.deepEqual(remote.warnings, ['Studio · 慢'])
   await source.open(orca, remote.rows[0])
   assert.deepEqual(opened, ['env-42'])
   assert.equal(source.setMode('all'), true)
-  assert.deepEqual(source.view(), { mode: 'all', name: undefined })
+  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Studio' } })
   const all = await createHostsSource(make, (async () => ({ environments: [{ id: 'env-42', name: 'Studio' }, { id: 'gone', name: 'Old' }] })) as typeof cli, 'Laptop')
   all.setMode('all')
   const merged = await all.load(orca)
   assert.deepEqual(merged.rows.map(r => r.id), ['local', 'env-42'])
+  // 全部主机：各主机的主会话合在一起，远程的带主机；读不到的主机只提示，不拖住其他主机。
+  assert.deepEqual(merged.sessions?.map(s => [s.id, s.host]), [['chat', undefined], ['chat', 'env-42']])
   assert.ok(merged.warnings.some(w => w.startsWith('Old') && w.includes('offline')))
 })
 
@@ -173,4 +176,29 @@ test('全主机模式列举主机失败不能悄悄显示本机为全部',async(
   const source=createHostsSource(()=>({load:async()=>({rows:[],warnings:[],observedAt:1}),open:async()=>'terminal',openPanel:async()=>{}}),async()=>{throw new Error('offline')})
   source.setMode('all')
   assert.ok((await source.load(orca)).warnings.length>0)
+})
+
+test('全部主机：慢主机不拖住本机结果，先用它上一次的数据，读完补推一次；正在读时不叠加新一轮', async () => {
+  let slowReads = 0, slowValue = 'old', release: () => void = () => {}
+  const make = (environment: string): Source => ({
+    load: async () => {
+      if (environment === 'slow') { slowReads++; if (slowReads > 1) await new Promise<void>(r => { release = r }) }
+      return { rows: [row(`${environment}-${environment === 'slow' ? slowValue : 'now'}`)], sessions: [{ id: `${environment}-chat`, title: environment }], warnings: [], observedAt: Date.now() }
+    },
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  source.setMode('all')
+  assert.deepEqual((await source.load(orca)).rows.map(r => r.id), ['local-now', 'slow-old'])
+  slowValue = 'new'
+  const late: string[][] = [], options = { late: async (r: { rows: BoardRow[] }) => { late.push(r.rows.map(x => x.id)) } }
+  const started = Date.now(), first = await source.load(orca, undefined, options)
+  assert.ok(Date.now() - started < 1000)
+  assert.deepEqual(first.rows.map(r => r.id), ['local-now', 'slow-old'])
+  assert.ok(first.warnings.some(w => w.startsWith('Slow') && w.includes('稍后补上')))
+  assert.deepEqual(first.sessions?.map(s => [s.id, s.host]), [['local-chat', undefined], ['slow-chat', 'slow']])
+  await source.load(orca, undefined, options)
+  assert.equal(slowReads, 2)
+  release(); await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(late, [['local-now', 'slow-new']])
 })

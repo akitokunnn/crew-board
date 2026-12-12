@@ -5,17 +5,22 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Source } from './data'
 import { createHostsSource, type HostsSource } from './hosts'
-import { EMPTY, counts, activeStatus, visibleRows, publicRows, type BoardRow, type Snapshot, type Status } from './protocol'
-import { language, t, setLanguage } from './i18n'
+import { EMPTY, counts, activeStatus, visibleRows, publicRows, type BoardRow, type MainSession, type Snapshot, type Status } from './protocol'
+import { language, t, setLanguage, type Language } from './i18n'
 import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
 
 // Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们的 -wal 当「该刷新了」的提示，不读内容。
 export const orcaDataFiles=(dir=join(process.env.APPDATA??'','orca'))=>['orchestration.db-wal','bot-work.sqlite-wal','bot-items.sqlite-wal'].map(f=>join(dir,f))
 const fileSignature=async(files:string[])=>(await Promise.all(files.map(f=>stat(f).then(s=>`${s.mtimeMs}/${s.size}`,()=>'')))).join('|')
-export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number}
+// 状态栏「主会话 + 派出去的 在干」；只有一类时只写总数（总数总是对的），细分看悬停；卡住为 0 不写。
+export function barText(main:number,working:number,stuck:number,mark:string,lang:Language){
+  const total=main&&working?`${main} + ${working}`:`${main+working}`
+  return `${total}${mark} ${t('在干',lang)}${stuck?` · ${stuck}${mark} ${t('卡住',lang)}`:''}`
+}
+export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number;recheckMs?:number}
 
 export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOptions={}){
-  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000}=options
+  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000,recheckMs=5000}=options
   let sessions:ReturnType<typeof watchSessions>|undefined
   const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
   const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
@@ -32,23 +37,26 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
-      const structureOf=(rows:BoardRow[])=>JSON.stringify(rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead]))
+      // 事件报主会话停了（ID → 时刻）：比这更早开始的读取结果里它还算在干，要去掉。
+      const stoppedSessions=new Map<string,number>()
+      const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title])])
       const restored=(async()=>{
         const cached=await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
-        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}
+        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
       })()
       void source.prepare?.(orca).catch(()=>{})
       // 内容没变不推送、不改状态栏；面板里的时长由面板自己的分钟时钟重算。
       const publish=async(error?:string)=>{
         snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error,host:source.view?.() }) as Snapshot
         const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
-        const c=counts(snapshot.rows),partial=!!snapshot.warnings?.length,amount=(n:number)=>snapshot.updatedAt===null?'—':`${n}${error||partial?'*':''}`
-        const text=`${amount(c.working)} ${tr("在干")} · ${amount(c.stuck)} ${tr("卡住")}`,tooltip=(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
+        const c=counts(snapshot.rows),main=snapshot.sessions?.length??0,partial=!!snapshot.warnings?.length,ready=snapshot.updatedAt!==null
+        const text=ready?barText(main,c.working,c.stuck,error||partial?'*':'',lang):`— ${tr('在干')}`
+        const tooltip=(ready?tr('{} 个主会话在跑，派出去 {} 个').replace('{}',String(main)).replace('{}',String(c.working))+tr('；'):'')+(error?tr('读取失败，* 为上次数据'):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
         const barSig=JSON.stringify({text,tooltip});if(barSig!==bar){await orca.host.call('statusBar.update',{id:'working',text,tone:'accent',tooltip});bar=barSig}
       }
       // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度等变化时最多每 saveMs 写一次。
       const save=async()=>{
-        const full=JSON.stringify(snapshot.rows),structure=structureOf(snapshot.rows),now=Date.now()
+        const full=JSON.stringify([snapshot.rows,snapshot.sessions]),structure=structureOf(snapshot),now=Date.now()
         if(full===saved.full||structure===saved.structure&&now-saved.at<saveMs)return
         const state=saved
         if(await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot)&&state===saved)saved={structure,full,at:now}
@@ -56,6 +64,10 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       function setRows(rows:BoardRow[],observedAt:number){
         for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)
         raw=visibleRows(rows.map(r=>{const o=overrides.get(r.id);return o&&r.status!=='done'?{...r,status:o.status,at:o.at,since:o.at}:r}),observedAt)
+      }
+      function setSessions(sessions:MainSession[]|undefined,observedAt:number){
+        for(const [id,at] of stoppedSessions)if(at<=observedAt)stoppedSessions.delete(id)
+        return sessions?.filter(s=>s.host||!stoppedSessions.has(s.id))
       }
       // 同一台主机只跑一轮，期间再要刷新就排一轮；换了主机不等旧主机那轮读完。
       const refresh=(core:boolean):Promise<void>=>{
@@ -68,12 +80,18 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
               if(stopped||epoch!==revision||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
-              blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
-            },{core})
+              blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,sessions:setSessions(first.sessions,first.observedAt),updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
+            },{core,late:async result=>{
+              // 全部主机模式下慢主机晚到：只换远程部分，本机行和主会话保留文件事件之后的最新状态。
+              if(stopped||epoch!==revision||at!==viewKey())return
+              setRows([...raw.filter(r=>!r.host),...result.rows.filter(r=>r.host)],result.observedAt)
+              snapshot={...snapshot,sessions:[...snapshot.sessions?.filter(s=>!s.host)??[],...result.sessions?.filter(s=>s.host)??[]],warnings:result.warnings,updatedAt:Date.now()}
+              await publish(snapshot.error);if(!stopped&&epoch===revision&&at===viewKey())await save()
+            }})
             if(stopped||epoch!==revision||at!==viewKey())return
             blank=false
             if(core)lastCoreAt=Date.now()
-            setRows(result.rows,result.observedAt);snapshot={...snapshot,updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
+            setRows(result.rows,result.observedAt);snapshot={...snapshot,sessions:setSessions(result.sessions,result.observedAt),updatedAt:Date.now(),warnings:result.warnings,fromCache:false,enriching:false}
             // 推送期间可能换了主机，这份结果不能存到新主机名下。
             await publish();if(!stopped&&epoch===revision&&at===viewKey())await save()
           }catch(e){if(!stopped&&epoch===revision&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(String(e))}}
@@ -141,13 +159,13 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 换了要看的主机：旧主机的行立即撤下，换成新主机上次的快照（没有就清空），再读新主机。
       // updatedAt 取现在：面板只收比手上新的推送。
       const switchHost=async()=>{
-        const key=viewKey();raw=[];overrides.clear();saved={structure:'',full:'',at:0}
+        const key=viewKey();raw=[];overrides.clear();stoppedSessions.clear();saved={structure:'',full:'',at:0}
         const epoch=++revision;pending=undefined;again=undefined
         const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
         if(stopped||key!==viewKey()||revision!==epoch)return
         blank=!cached?.updatedAt
-        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);saved={structure:structureOf(cached.rows),full:JSON.stringify(cached.rows),at:Date.now()}}
-        snapshot={rows:raw,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
+        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
+        snapshot={rows:raw,sessions:cached?.sessions,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
         await publish();void refresh(true)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
@@ -155,8 +173,18 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         await restored
         if(await source.follow?.(orca,e.context?.workspaceId).catch(err=>{orca.log(`[crew] workspace.changed failed: ${err instanceof Error?err.message:String(err)}`);return false}))await switchHost()
       })
+      let sessionCheck:ReturnType<typeof setTimeout>|undefined
       orca.events.on('agent.status.changed',async e=>{
-        const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)));if(!row)return
+        const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)))
+        if(!row){
+          // 不是已知派活：在跑的主会话停了就立即去掉；新开始干的会话要重读才知道是不是 worker。
+          if(viewKey()&&viewKey()!=='all')return
+          const session=snapshot.sessions?.find(s=>!s.host&&((e.paneKey&&s.paneKey===e.paneKey)||(e.sessionId&&s.id===e.sessionId)))
+          if(session&&e.state!=='working'){stoppedSessions.set(session.id,e.receivedAt);snapshot={...snapshot,sessions:snapshot.sessions?.filter(s=>s!==session)};await publish(snapshot.error)}
+          // 离上次读 Orca 至少 recheckMs 才重读，worker 和普通终端的事件不会把 CLI 刷爆。
+          else if(!session&&e.state==='working'&&!sessionCheck)sessionCheck=later(()=>{sessionCheck=undefined;void refresh(true)},Math.max(0,lastCoreAt+recheckMs-Date.now()))
+          return
+        }
         const status=activeStatus(e.state)
         raw=raw.map(r=>r===row?{...r,status,at:e.receivedAt,since:e.receivedAt}:r)
         overrides.set(row.id,{status,at:e.receivedAt})

@@ -1,5 +1,5 @@
 import { env, atom, Box, Button, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, running, type BoardRow, type HostMode, type Snapshot, type Subagent } from './protocol'
+import { EMPTY, counts, running, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
@@ -109,6 +109,32 @@ function WarRoom({group}:{group:WarGroup}){
     <Stack gap="xs">{group.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Stack>
   </Box>
 }
+export type Lane={key:string;title:string;running:boolean;rows:BoardRow[]}
+// 进行中按主会话分组：派活挂到派它的主会话下（主会话停了小标题也保留）；showIdle 时没派活的在跑主会话也占一行。
+// 组按其中最急的派活排（行已按急缓排好），没派活的组排后面；没有主会话的派活另列。
+export function lanes(active:BoardRow[],sessions:MainSession[],showIdle:boolean,host?:HostView){
+  const key=(host?:string,id?:string)=>`${host??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
+  const where=(h?:string)=>host?.mode==='all'&&h?` · ${host.names?.[h]??h}`:''
+  const groups=new Map<string,Lane>(),loose:BoardRow[]=[]
+  for(const row of active){
+    if(!row.owner){loose.push(row);continue}
+    const k=key(row.host,row.owner),session=live.get(k)
+    let lane=groups.get(k);if(!lane)groups.set(k,lane={key:k,title:(session?.title??(row.chat||tr('未命名会话')))+where(row.host),running:!!session,rows:[]})
+    lane.rows.push(row)
+  }
+  if(showIdle)for(const [k,s] of live)if(!groups.has(k))groups.set(k,{key:k,title:s.title+where(s.host),running:true,rows:[]})
+  return {lanes:[...groups.values()],loose}
+}
+// 小标题只写主会话名和在不在干，不写模型和 tokens；它派的活缩进列在下面。
+function LaneView({lane}:{lane:Lane}){
+  return <Stack gap="xs">
+    <Row align="center" gap="xs">
+      {lane.running&&<Text tone="success" weight="semibold" size="xs">●</Text>}
+      <Box grow minWidth={0}><Text weight="semibold" size="xs" truncate>{lane.running?`${lane.title} · ${tr('在干')}`:lane.title}</Text></Box>
+    </Row>
+    {lane.rows.length>0&&<Box direction="row" gap="none"><Box width={14} shrink={false}/><Box grow minWidth={0} gap="xs">{lane.rows.map(row=><TaskRow key={row.id} row={row}/>)}</Box></Box>}
+  </Stack>
+}
 function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:number)=>void}){
   const total=Math.ceil(rows.length/PAGE),index=Math.min(page,Math.max(0,total-1))
   return <Stack gap="xs">{rows.slice(index*PAGE,(index+1)*PAGE).map(row=><TaskRow key={row.id} row={row}/>)}{total>1&&<Row justify="between" align="center"><Button variant="ghost" size="xs" disabled={index===0} onPress={()=>onPage(index-1)}>{tr('上一页')}</Button><Text muted size="xs">{index+1} / {total}</Text><Button variant="ghost" size="xs" disabled={index===total-1} onPress={()=>onPage(index+1)}>{tr('下一页')}</Button></Row>}</Stack>
@@ -118,7 +144,7 @@ export default function Panel(){
   const filter=options.some(o=>o.value===read(chat))?read(chat):'*'
   const rows=data.rows.filter(r=>filter==='*'||r.chatId===filter),plain=rows.filter(r=>!r.war),active=plain.filter(running),completed=plain.filter(r=>!running(r))
   const wars=warGroups(rows),activeWars=wars.filter(g=>g.active),doneWars=wars.filter(g=>!g.active)
-  const open=read(completedOpen)
+  const open=read(completedOpen),{lanes:groups,loose}=lanes(active,data.sessions??[],filter==='*',data.host)
   return <Stack gap="sm">
     <Row justify="between" align="center"><Heading level={2}>{data.host?.name?`${tr('Crew')} · ${data.host.name}`:tr('Crew')}</Heading><Text muted size="xs">{data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')}</Text></Row>
     <Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/>
@@ -127,7 +153,7 @@ export default function Panel(){
     {data.warnings?.map(w=><Text tone="warning" size="xs" key={w}>{w}</Text>)}
     {read(actionError)&&<Text tone="danger" size="xs">{read(actionError)}</Text>}
     {activeWars.map(g=><WarRoom key={g.war.id} group={g}/>)}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length?(active.length?<PageRows rows={active} page={read(activePage)} onPage={p=>set(activePage,p)}/>:null):<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{active.length||activeWars.length||groups.length?<Stack gap="sm">{groups.map(lane=><LaneView key={lane.key} lane={lane}/>)}{loose.length>0&&<PageRows rows={loose} page={read(activePage)} onPage={p=>set(activePage,p)}/>}</Stack>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Collapsible key="board-completed-v1" title={`${tr("已完成")} · ${completed.length+doneWars.length}`} defaultOpen={open} onChange={value=>set(completedOpen,value)}>
       <Stack gap="xs">{doneWars.map(g=><WarRoom key={g.war.id} group={g}/>)}<PageRows rows={completed} page={read(completedPage)} onPage={p=>set(completedPage,p)}/></Stack>
     </Collapsible>

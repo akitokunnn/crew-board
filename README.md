@@ -7,11 +7,13 @@ An [Orca](https://github.com/stablyai/orca) sidebar panel that shows every agent
 - **Claude Code and Codex subagents** (Claude Code's Agent tool, Codex's spawned agents), listed under the task that started them, including Claude Code and Codex runs started by the Crew-War dispatch launcher, or under their chat when that chat is not a dispatched task. Running ones count as working.
 - **War Room groups** for [Crew-War](https://github.com/akitokunnn/Crew-War) war rooms: every agent whose brief starts with the war's `War: <id> <name>` line (Orca workers and dispatch launches, Claude Code and Codex alike), plus the lead session that announced it, is listed under one "War Room · <name>" group instead of the normal list. Agents without that line are never grouped by guesswork.
 
-For each agent it shows the status (in progress, waiting for you, waiting for the coordinating AI, stuck, done, failed), how long it has been idle, the latest progress note, model and reasoning effort when there is real evidence for them, token usage, and the final report. Click a title to jump to its terminal or workspace; click **Report** to open the report file in Orca's editor or read it inline. A status bar item shows "N Working · N Stuck".
+For each agent it shows the status (in progress, waiting for you, waiting for the coordinating AI, stuck, done, failed), how long it has been idle, the latest progress note, model and reasoning effort when there is real evidence for them, token usage, and the final report. Click a title to jump to its terminal or workspace; click **Report** to open the report file in Orca's editor or read it inline. A status bar item shows "4 + 10 Working": main sessions running plus dispatched agents working (hover for the split; only the total when one side is zero). "· N Stuck" is added only when something is stuck.
+
+**Main sessions.** A main session is a bot chat (Home or a topic chat) or an agent session you opened yourself, read from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`). Under **In progress**, each running main session gets a small heading ("● 42 · Home · Working") with the workers it dispatched indented below; a session that has stopped keeps its heading, without the dot, while its workers still run. Work with no known main session is listed as before.
 
 The interface follows Orca's language (Chinese or English).
 
-**Hosts.** The panel follows the host of the workspace (or bot) you have selected: the title shows that host's name, and when you work on a paired Orca server from another computer it shows that server's Orca bot workers. A selector at the top switches between **Follow current host** (the default) and **All hosts** (this machine plus every paired server). Dispatch launches and subagents come from session logs on the machine running Orca, so they are shown for this machine only.
+**Hosts.** The panel follows the host of the workspace (or bot) you have selected: the title shows that host's name, and when you work on a paired Orca server from another computer it shows that server's Orca bot workers. A selector at the top switches between **Follow current host** (the default) and **All hosts** (this machine plus every paired server; workers and main sessions of every host are counted together, and remote headings carry the host name). In **All hosts** every host is read in parallel: the last snapshot shows at once, and a host that is slow or offline keeps its previous data with a note and fills in when it answers, so it never holds up the others. Dispatch launches and subagents come from session logs on the machine running Orca, so they are shown for this machine only.
 
 ## Install
 
@@ -27,7 +29,7 @@ Crew runs as a `trusted-worker` plugin, because it needs to read local data that
 
 | Access | Why |
 | --- | --- |
-| Runs the local `orca` CLI | Read-only queries (`bot list`, `agent list`, `orchestration inbox`) to list workers, their status and reports. The only other calls are navigation you trigger by clicking (`terminal switch`, `plugin open`). |
+| Runs the local `orca` CLI | Read-only queries (`bot list`, `bot chats`, `agent list`, `orchestration inbox`, `orchestration worker-list`) to list workers, their status and reports. The only other calls are navigation you trigger by clicking (`terminal switch`, `plugin open`). |
 | Reads local Claude Code and Codex session logs (`~/.claude/projects`, `~/.codex/sessions`, and Codex's chat titles in `~/.codex/session_index.jsonl`) | Read-only, to recognise dispatch launches and subagents from the last 24 hours and count tokens per worker. To tell which session a dispatch launcher started, it compares a digest of the brief with the session's first message. A Codex chat with no title in `session_index.jsonl` is shown under a short title taken from its first message (the first heading, or the first line). It reads incrementally by file offset and stores no conversation text beyond that title. |
 | Watches the Claude Code and Codex session folders on Windows and macOS | New subagent logs trigger a local refresh. The 30-second scan remains available when notifications are missed or unsupported. |
 | Watches Orca's orchestration database file for changes (`stat` only) | To refresh quickly when something changes instead of polling the CLI all the time. |
@@ -66,7 +68,7 @@ MIT
 
 ## 中文说明
 
-Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。Crew-War 的 war room 里任务书第一行带 `War: <id> <名字>` 的 agent（Orca 起的、dispatch 起的，Claude Code 和 Codex 都算）连同宣布开 war 的领头会话，归到「War Room · <名字>」分组，不再出现在普通列表；没有这行的不靠猜测归组。显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
+Crew（派活看板）是 Orca 侧边栏插件，一眼看清所有派出去的 agent：Orca bot worker，以及 [Crew-War](https://github.com/akitokunnn/Crew-War) 的 dispatch 技能起的 Codex / Claude Code / Gemini；Claude Code 用 Agent 工具、Codex 开出的子代理列在开它的任务下（含 dispatch 启动器起的 Claude Code / Codex；不是派活的聊天则单独成一行），在跑的计入「在干」。Crew-War 的 war room 里任务书第一行带 `War: <id> <名字>` 的 agent（Orca 起的、dispatch 起的，Claude Code 和 Codex 都算）连同宣布开 war 的领头会话，归到「War Room · <名字>」分组，不再出现在普通列表；没有这行的不靠猜测归组。状态栏写「4 + 10 在干」：在跑的主会话 + 派出去在干的（悬停看细分；只有一类时只写总数），有卡住才多出「· N 卡住」。主会话指 bot 的聊天（Home、主题聊天）和你直接开的 agent 会话，从 Orca 的 agent 状态读，不含 Orca worker。「进行中」按主会话分组：在跑的主会话一行小标题（如「● 42 · Home · 在干」），它派出去的 worker 缩进列在下面；主会话停了但派的活还在跑时小标题保留、不带 ●；没有对应主会话的照常列。每行显示状态（进行中、等你回复、等协调 AI、卡住、完成、失败）、多久没动、最新进度、模型与思考档（有实际证据时才显示）、tokens 和报告；点标题跳到终端或工作区，点「报告」打开报告。
 
 Windows 和 macOS 会监听 Claude Code 和 Codex 的会话目录，发现新子代理就刷新。漏掉事件时仍会每 30 秒补查。
 
@@ -74,4 +76,4 @@ Windows 和 macOS 会监听 Claude Code 和 Codex 的会话目录，发现新子
 
 权限：插件以 `trusted-worker` 运行，用于调用本机 `orca` CLI 做只读查询，以及只读本机 Claude Code / Codex 会话记录来识别 dispatch、子代理并统计 tokens；Codex 会话在 `session_index.jsonl` 里没有标题时，用首条消息的第一个标题行（没有就取第一行）作短标题，除此之外不保存会话内容。所有数据只在本机处理：**不联网、不上传、不做统计**。`workspace:write` 只用于你点击时打开工作区、聚焦终端或打开报告文件。
 
-主机：面板跟随当前选中的工作区或 bot 所在主机，标题显示主机名；从另一台电脑连到配对的 Orca 服务器时，显示那台服务器上的 Orca bot worker（客户端的 Crew 用 `orca … --environment <服务器>` 只读查询）。顶部可在「跟随当前主机」（默认）和「全部主机」之间切换。dispatch 外派和子代理来自本机会话记录，只在本机显示。插件面板和 worker 总在你操作的那台电脑上运行，不会用服务器上装的那份。
+主机：面板跟随当前选中的工作区或 bot 所在主机，标题显示主机名；从另一台电脑连到配对的 Orca 服务器时，显示那台服务器上的 Orca bot worker（客户端的 Crew 用 `orca … --environment <服务器>` 只读查询）。顶部可在「跟随当前主机」（默认）和「全部主机」之间切换；全部主机时所有主机的 worker 和主会话一起计数，远程的小标题带主机名。各主机并行读取，先显示上次的快照；慢或离线的主机先用它上次的数据并提示一行，读到后再补上，不拖住其他主机。dispatch 外派和子代理来自本机会话记录，只在本机显示。插件面板和 worker 总在你操作的那台电脑上运行，不会用服务器上装的那份。
