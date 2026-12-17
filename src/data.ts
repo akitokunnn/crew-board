@@ -10,6 +10,7 @@ import { relative, isAbsolute } from 'node:path'
 import { CORE_KEY,cacheGet,cacheSet,type CacheStore } from './cache'
 
 type Bot = { id: string; name: string; server?: { name: string; on: string } }
+type BotList = { bots: Bot[]; unreachable?: { name?: string }[] }
 export type Work = { id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
 export type ItemLink = { kind: string; ref: string; latest?: string | null; settledAt?: number | null; state?: string; report?: Report | null; reason?: string | null; pr?: string | null }
 export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string; kind?: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
@@ -23,8 +24,8 @@ export type History = { state?:string; entries?:{ kind:string; name?:string; sta
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
 export type SourceResult={rows:BoardRow[];warnings:string[];observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；late：全部主机模式下慢主机晚到时补推合并结果。 */
-export type LoadOptions={core?:boolean;late?:(result:SourceResult)=>Promise<void>}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果。 */
+export type LoadOptions={core?:boolean;fresh?:boolean;late?:(result:SourceResult)=>Promise<void>}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -112,7 +113,7 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
 }
 export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader(),coreKey=CORE_KEY): Source {
   type CachedDetail={value?:Detail;at:number;settled:boolean}
-  type CoreCache={botCache?:{bots:Bot[];unreachable?:unknown[]};botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][]}
+  type CoreCache={botCache?:BotList;botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][]}
   let botCache:CoreCache['botCache'],botAt=0,pluginKey:string|undefined,restoring:Promise<void>|undefined,keyPending:Promise<string>|undefined
   const details=new Map<string,CachedDetail>(),completion=new Map<string,number>(),previouslyActive=new Set<string>()
   // dispatchId → worker_done 带的 reportPath；null 表示确认没有，不再查。
@@ -169,12 +170,14 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     async prepare(orca){await restore(orca);void findKey().catch(()=>{})},
     async load(orca,onCore,options) {
       await restore(orca)
-      if(options?.core===false&&lastCore)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
+      // 有 bot 主机不可达时每轮都完整重读，主机恢复后下一轮就去掉警告、补上它的数据。
+      if(options?.core===false&&lastCore&&!botCache?.unreachable?.length)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
       const now=clock(),warnings:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let guardBudget=3
       const botsPromise=(async()=>{
-        if(!botCache||now-botAt>=CACHE){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache)throw e;warnings.push(t('bot 列表读取失败，使用上次发现的 bot'))}}
-        if(botCache?.unreachable?.length)warnings.push(`${botCache.unreachable.length}${t(' 个 bot 主机不可达，其数据未计入')}`)
+        if(!botCache||now-botAt>=CACHE||options?.fresh||botCache.unreachable?.length){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache)throw e;warnings.push(t('bot 列表读取失败，使用上次发现的 bot'))}}
+        const unreachable=botCache?.unreachable??[]
+        if(unreachable.length)warnings.push(`${unreachable.length}${t(' 个 bot 主机不可达，其数据未计入')}${unreachable.some(u=>u.name)?`${t('：')}${unreachable.map(u=>u.name||'?').join(t('、'))}`:''}`)
         // 配对主机上的 bot 也在列表里，但 bot work / item 只认本机 bot。
         return botCache?.bots.filter(b=>!b.server)??[]
       })()

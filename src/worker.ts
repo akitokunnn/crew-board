@@ -29,6 +29,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       stopped=false
       let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
       let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:{key:string;run:Promise<void>}|undefined,again:boolean|undefined,lastCoreAt=0
+      // 手动刷新要求下一次读取不用缓存（如 bot 列表），由真正开始读的那一轮取走。
+      let fresh=false
       // 每台主机（及全部模式）各存一份快照，换过去先显示它；读完时已不在看这台的结果直接丢掉。
       // 本机沿用原来的 key：启动时总是跟随本机，面板首屏直接读它。
       const viewKey=()=>source.viewKey?.()??'',snapshotKey=(key:string)=>key?`${SNAPSHOT_KEY}:${key}`:SNAPSHOT_KEY
@@ -76,12 +78,13 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         again=undefined
         const run:Promise<void>=(async()=>{
           await restored
+          const manual=fresh;fresh=false
           try{
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
               if(stopped||epoch!==revision||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
               blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,sessions:setSessions(first.sessions,first.observedAt),updatedAt:Date.now(),warnings:first.warnings,fromCache:false,enriching:true};await publish()
-            },{core,late:async result=>{
+            },{core,fresh:manual,late:async result=>{
               // 全部主机模式下慢主机晚到：只换远程部分，本机行和主会话保留文件事件之后的最新状态。
               if(stopped||epoch!==revision||at!==viewKey())return
               setRows([...raw.filter(r=>!r.host),...result.rows.filter(r=>r.host)],result.observedAt)
@@ -145,7 +148,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       orca.panels.handle('board.locale',async (input)=>{lang=language((input as {locale:string}).locale);setLanguage((input as {locale:string}).locale);await restored;await publish(snapshot.error);return {ok:true}})
       orca.panels.handle('board.get',()=>snapshot)
       // 手动刷新：完整读一轮（含 Orca CLI）。已有一轮在读时它可能早于点击，等它后面补的那轮读完再返回。
-      orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();await refresh(true);if(pending)await pending.run;return {ok:true}})
+      orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();fresh=true;await refresh(true);if(pending)await pending.run;return {ok:true}})
       orca.panels.handle('board.open',async({id})=>{
         const row=raw.find(r=>r.id===id);if(!row)return {ok:false,error:tr('任务已不在看板中')}
         try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:e instanceof Error?e.message:String(e)}}

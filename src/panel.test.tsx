@@ -120,6 +120,7 @@ test('子代理显示在所属任务下：在干/卡住/完成、用时与 token
   assert.equal(panel.subagentText(row.subagents[0],now),'✓ Timeline sheets 1-8 · 2分 · 95.5k tokens')
   assert.equal(panel.subagentText(row.subagents[1],now),'● 导出成片 · 在干 · 2分 · 61.2k tokens')
   assert.equal(panel.subagentText(row.subagents[2],now),'└ ● 没有动静 · 卡住 · 30分')
+  assert.equal(panel.subagentText({...sub,id:'d',title:'Set up VNC',status:'done',outcome:'aborted',startedAt:now-300000,completedAt:now-240000},now),'■ Set up VNC · 已停止 · 1分')
   const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row]})}}),view=await mount(panel,{host,locale:"zh-CN"})
   assert.ok(view.find({text:'Integration check'}));assert.ok(view.find({text:'✓ Timeline sheets 1-8 · 2分 · 95.5k tokens'}))
   assert.deepEqual(view.errors,[]);await view.unmount()

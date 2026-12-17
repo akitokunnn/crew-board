@@ -10,10 +10,10 @@ type Entry={at:number;tokens:number;id?:string;fast?:boolean}
 type DispatchUsage={sessionId:string;baseline:number;entries:Entry[];war?:War;declared?:War}
 /** Codex 子代理的派生信息（来自其会话第一条 session_meta 的 thread_spawn）；from 之前是从父会话复制来的历史。 */
 export type Spawn={parent:string;root:string;depth:number;name:string;nickname?:string;role?:string;from:number}
-/** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用；Codex 子代理另有 spawn、在跑的 turns 和 model。prompt 是首条用户消息的摘要，用于认出启动器起的会话。
+/** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用，interrupted 最后一条是被打断的标记；Codex 子代理另有 spawn、在跑的 turns 和 model。prompt 是首条用户消息的摘要，用于认出启动器起的会话。
  *  war：会话开头（第一条回复之前）的输入带的 war 标记；declared：不在派活里时本会话自己宣布开的 war；replied：已有回复。
  *  inputTitle：Codex 会话首条用户输入得出的标题，会话没在 session_index 里起名时用。 */
-export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[];prompt?:string;spawn?:Spawn;turns?:string[];model?:string;war?:War;declared?:War;replied?:boolean;inputTitle?:string}
+export type Parsed=Cursor&{dispatches:Map<string,DispatchUsage>;entries:Entry[];first?:number;end?:number;effort?:string;sessionId?:string;cwd?:string;title?:string;current?:string;total:number;fast:boolean;child:boolean;last?:number;context?:number;pending?:string[];interrupted?:boolean;prompt?:string;spawn?:Spawn;turns?:string[];model?:string;war?:War;declared?:War;replied?:boolean;inputTitle?:string}
 export const createUsageState=(child=false):Parsed=>({offset:0,mtime:0,dispatches:new Map(),entries:[],total:0,fast:false,child,...(child?{pending:[]}:{})})
 function trackTools(result:Parsed,content:unknown){
   if(!Array.isArray(content))return
@@ -81,7 +81,8 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider){
     }
   }else{
     result.first=Math.min(result.first??at,at)
-    if(result.child){result.last=Math.max(result.last??at,at);trackTools(result,j.message?.content)}
+    // 子代理被停掉（主人在界面停、主会话 TaskStop）时 Claude Code 只在末尾写一条打断标记，meta 不一定记 finished/stoppedByUser；之后再有记录说明又被续上了。
+    if(result.child){result.last=Math.max(result.last??at,at);trackTools(result,j.message?.content);result.interrupted=j.type==='user'&&messageText(j.message?.content).startsWith('[Request interrupted by user')}
     if(j.type!=='assistant')return
     const tokens=claudeTokens(j.message?.usage)
     if(j.message?.stop_reason==='end_turn')result.end=at

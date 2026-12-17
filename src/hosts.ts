@@ -65,7 +65,7 @@ export function createHostsSource(make = (environment: string) => environment ==
     const tag = <T>(row: T) => ({ ...row, host: environment })
     const tagged = (data: SourceResult): SourceResult => environment === LOCAL ? data : { ...data, rows: data.rows.map(tag), sessions: data.sessions?.map(tag) }
     try {
-      const [result] = await Promise.all([queued(environment, () => sourceOf(environment).load(orca, first && (data => first(tagged(data))), environment === LOCAL ? options : undefined)), learn(environment)])
+      const [result] = await Promise.all([queued(environment, () => sourceOf(environment).load(orca, first && (data => first(tagged(data))), environment === LOCAL ? options : options?.fresh ? { fresh: true } : undefined)), learn(environment)])
       if (environment === LOCAL) return result
       const said = result.warnings.join(' | ')
       if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }

@@ -2,7 +2,7 @@ export type Status = 'stuck' | 'waiting-person' | 'waiting-coordinator' | 'worki
 export type Report = { subject: string; body?: string; url?: string }
 /** 会话里用 Agent 工具开的子代理；activityAt 缺失表示没有可判卡的活动信息。 */
 export type War = { id: string; name: string }
-export type Subagent = { id: string; title: string; type: string; model: string; status: 'working' | 'stuck' | 'done'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
+export type Subagent = { id: string; title: string; type: string; model: string; status: 'working' | 'stuck' | 'done'; outcome?: 'aborted'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
 export type BoardRow = {
   id: string; title: string; agent: string; model: string; effort: string; speed: string; tokens?:number;
   chatId: string; chat: string; workspace: string; branch: string;

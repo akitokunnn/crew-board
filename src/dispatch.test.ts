@@ -152,8 +152,8 @@ test('迁移只清掉过期的分片和日志，保留快照与当前游标',asy
   const home=await mkdtemp(join(process.cwd(),'.orca','crew-storage-'))
   try{
     const removed:string[]=[]
-    const store={keys:async()=>['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0','board.snapshot.v1'],delete:async(k:string)=>{removed.push(k)},get:async()=>null,set:async()=>{}}
+    const store={keys:async()=>['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0','board.local.v7.0','board.snapshot.v1'],delete:async(k:string)=>{removed.push(k)},get:async()=>null,set:async()=>{}}
     await createDispatchReader(home).load(now,[],[],store)
-    assert.deepEqual(removed,['board.local.v1.3','board.local.v5.7','board.local.logs.v1'])
+    assert.deepEqual(removed,['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0'])
   }finally{await rm(home,{recursive:true,force:true})}
 })

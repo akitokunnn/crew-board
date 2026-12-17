@@ -92,6 +92,30 @@ test('聊天里新开的子代理下一轮就出现在进行中，不等补扫',
     assert.equal(session.status,'working')
   }finally{await rm(home,{recursive:true,force:true})}
 })
+// 实机复现：子代理被主人停掉后 meta 只写 stoppedByUser（没有 finished），最后一条还是没回结果的工具调用，整组一直显示卡住。
+test('被主人停掉的子代理算结束（已停止），不判在干或卡住，整组随之完成',async()=>{
+  const home=await fixtureHome(),chat=join(home,'.claude','projects','work','chat','subagents')
+  try{
+    await subagent(chat,'agent-live',[reply('chat',now-23*60*MIN,'m5',12000,[{type:'tool_use',id:'vnc',name:'Bash',input:{}}])],{description:'Set up VNC to Mac mini',agentType:'general-purpose',spawnDepth:1,stoppedByUser:true})
+    await mkdir(join(home,'.claude','sessions'))
+    const rows=visibleRows(await createDispatchReader(home).load(now,[],[]),now),session=rows.find(r=>r.id==='session:chat')!
+    assert.deepEqual(session.subagents!.map(s=>[s.title,s.status,s.outcome,s.completedAt]),[['Set up VNC to Mac mini','done','aborted',now-23*60*MIN]])
+    assert.equal(session.status,'done');assert.equal(session.completedAt,now-23*60*MIN);assert.equal(running(session),false)
+    assert.deepEqual(counts([session]),{working:0,stuck:0})
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+// 实机：主会话用 TaskStop 停掉的子代理，meta 里没有任何结束字段，只有记录末尾的打断标记。
+test('meta 没写结束但记录以打断标记收尾的子代理算已停止，之后续上又算在干',async()=>{
+  const home=await fixtureHome(),chat=join(home,'.claude','projects','work','chat','subagents'),file=join(chat,'agent-live.jsonl')
+  const interrupted=(at:number,text:string)=>line('chat','user',at,{role:'user',content:[{type:'text',text}]})
+  try{
+    await subagent(chat,'agent-live',[reply('chat',now-20*MIN,'m5',12000,[{type:'tool_use',id:'t',name:'Bash',input:{}}]),interrupted(now-19*MIN,'[Request interrupted by user for tool use]')],{description:'Package dev_live',agentType:'general-purpose',spawnDepth:1})
+    const reader=createDispatchReader(home),state=async(at:number)=>{const s=visibleRows(await reader.load(at,[],[]),at).find(r=>r.id==='session:chat')!;return [s.status,s.subagents!.map(x=>[x.status,x.outcome])]}
+    assert.deepEqual(await state(now),['done',[['done','aborted']]])
+    await appendFile(file,reply('chat',now-MIN,'m6',13000)+'\n')
+    assert.deepEqual(await state(now),['working',[['working',undefined]]])
+  }finally{await rm(home,{recursive:true,force:true})}
+})
 test('会话行的子代理都结束后进入已完成，完成时间取最后一个',()=>{
   const base:BoardRow={...fixture.rows[0],id:'session:x',group:true,status:'working',subagents:[]}
   const sub={id:'a',title:'a',type:'',model:'',status:'done' as const,startedAt:now-10*MIN,completedAt:now-5*MIN,depth:1}

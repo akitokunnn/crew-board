@@ -9,13 +9,14 @@ type Session={path:string;provider:Provider;usage:Parsed}
 type Workspace={id:string;path?:string;name?:string}
 /** 会话标题：Claude Code 写在会话里，Codex 另记在 ~/.codex/session_index.jsonl。 */
 export type Titles=Map<string,string>
-export type SubagentMeta={description?:string;agentType?:string;model?:string;pickedEffortModel?:string;spawnDepth?:number;finished?:boolean}
+export type SubagentMeta={description?:string;agentType?:string;model?:string;pickedEffortModel?:string;spawnDepth?:number;finished?:boolean;stoppedByUser?:boolean}
 
 // Claude Code 把子代理记录写在 <会话>/subagents/agent-*.jsonl，旁边的 .meta.json 给名字、类型和是否已结束。
+// 被停掉的子代理没有正常完成：meta 可能写 stoppedByUser，也可能什么都不写（被主会话停掉时），记录末尾都有打断标记。
 export function subagentOf(id:string,p:Parsed,m:SubagentMeta):Subagent|undefined{
   if(!m.description||p.first===undefined||p.last===undefined)return
-  const done=m.finished===true
-  return {id,title:m.description,type:m.agentType??'',model:m.pickedEffortModel??m.model??'',status:done?'done':'working',startedAt:p.first,
+  const stopped=m.stoppedByUser===true||p.interrupted===true,done=m.finished===true||stopped
+  return {id,title:m.description,type:m.agentType??'',model:m.pickedEffortModel??m.model??'',status:done?'done':'working',...stopped?{outcome:'aborted' as const}:{},startedAt:p.first,
     completedAt:done?p.last:undefined,activityAt:done||p.pending?.length?undefined:p.last,tokens:p.context,depth:m.spawnDepth??1}
 }
 // Codex 子代理是独立的 rollout 会话；没有在跑的 turn 且至少结束过一次才算完成，被追加任务后重新算在干。

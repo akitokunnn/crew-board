@@ -186,6 +186,21 @@ function readerOf(state:{now:number;works:any[];inbox?:any;detail?:any;calls:str
   }) as typeof cli
 }
 const fakeOrca=()=>{const values=new Map<string,any>();return {storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[]})}} as unknown as OrcaWorkerApi}
+// 实机：配对期间 bot list 报过主机不可达，列表缓存 10 分钟还会持久化，主机恢复后警告一直不消；手动刷新也不重读。
+test('bot 列表：有主机不可达时警告写出主机名并每轮重读，恢复后下一轮警告消失；手动刷新不用缓存',async()=>{
+  const now=Date.now(),state={now,calls:[] as string[][],works:[]},read=readerOf(state)
+  let unreachable:{name:string}[]=[{name:'pc125'}]
+  const reader=(async(...args:string[])=>args.join(' ')==='bot list'?(state.calls.push(args),{bots:[{id:'b',name:'Bot'}],unreachable}):read(...args)) as typeof cli
+  const source=createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca(),bots=()=>state.calls.filter(a=>a.join(' ')==='bot list').length
+  assert.deepEqual((await source.load(orca)).warnings,['1 个 bot 主机不可达，其数据未计入：pc125'])
+  unreachable=[]
+  assert.deepEqual((await source.load(orca,undefined,{core:false})).warnings,[],'只补本机会话的一轮也要重读')
+  assert.equal(bots(),2)
+  await source.load(orca);await source.load(orca,undefined,{core:false})
+  assert.equal(bots(),2,'都可达时照旧用缓存')
+  await source.load(orca,undefined,{fresh:true})
+  assert.equal(bots(),3)
+})
 test('已结算 dispatch 只读一次收件箱取 worker_done 的 reportPath，文件存在才给，之后不再查',async()=>{
   const now=Date.now(),report=join(process.cwd(),'README.md')
   const state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'评审',agent:'claude',state:'completed',startedAt:now-600000},{id:'w2',dispatchId:'ctx_b',title:'旧',agent:'codex',state:'completed',startedAt:now-600000}],
@@ -399,15 +414,16 @@ test('Orca 派活的 war 标记从任务书读；续派的任务书没写就沿 
 })
 
 test('board.refresh：立即做一次完整读取（含 Orca CLI），等读完才返回；读取中再点会在当前这轮后补一轮完整读取',async()=>{
-  const loads:boolean[]=[];let title='第一次',gate:Promise<void>=Promise.resolve()
-  const source={load:async(_o:OrcaWorkerApi,_c:unknown,opt?:{core?:boolean})=>{loads.push(opt?.core!==false);const seen=title;await gate;return {rows:[{...fixture.rows[2],title:seen}],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{}}
+  const loads:boolean[]=[],fresh:boolean[]=[];let title='第一次',gate:Promise<void>=Promise.resolve()
+  const source={load:async(_o:OrcaWorkerApi,_c:unknown,opt?:{core?:boolean;fresh?:boolean})=>{loads.push(opt?.core!==false);fresh.push(!!opt?.fresh);const seen=title;await gate;return {rows:[{...fixture.rows[2],title:seen}],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{}}
   const main=createWorker(source,{files:[],localMs:60000}),host=mockHost({results:{'statusBar.update':{ok:true}}})
   const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
   try{
     for(let i=0;i<100&&(await w.request('board.get')).updatedAt===null;i++)await new Promise(r=>setTimeout(r,10))
-    loads.length=0;title='手动刷新'
+    assert.ok(!fresh.includes(true),'自动刷新照旧用缓存')
+    loads.length=0;fresh.length=0;title='手动刷新'
     assert.deepEqual(await w.request('board.refresh'),{ok:true})
-    assert.deepEqual(loads,[true]);assert.equal((await w.request('board.get')).rows[0].title,'手动刷新')
+    assert.deepEqual(loads,[true]);assert.deepEqual(fresh,[true],'手动刷新不用缓存');assert.equal((await w.request('board.get')).rows[0].title,'手动刷新')
     let release:()=>void=()=>{};gate=new Promise<void>(r=>{release=r})
     loads.length=0;title='旧一轮'
     const first=w.request('board.refresh')
