@@ -334,15 +334,15 @@ test('刷新按钮英文提示，刷新请求失败时轻提示原因',async()=>
   }finally{await view.unmount()}
 })
 
-test('主会话空闲、worker 空闲，机器和分组只计仍在跑的子代理，中英文一致',async()=>{
+test('主会话空闲不挂标签，机器和分组只计仍在跑的子代理，中英文一致',async()=>{
   const now=Date.now(),sub={id:'sub',title:'Review',model:'',type:'',startedAt:now-60000,depth:1,status:'working' as const}
   const row={...fixture.rows[2],owner:'home',host:'h',status:'idle' as const,since:now-20*3600000,subagents:[sub,{...sub,id:'other',title:'Lint',status:'idle' as const}]}
   const data={updatedAt:now,rows:[row],sessions:[{id:'home',host:'h',title:'Pico',status:'idle' as const}],host:{mode:'all' as const,names:{h:'Studio'}}}
-  for(const [locale,main,idle,count] of [['zh-CN','主会话空闲','空闲','1 在干'],['en-US','Main idle','Idle','1 Working']]){
+  for(const [locale,idle,count] of [['zh-CN','空闲','1 在干'],['en-US','Idle','1 Working']]){
     const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale})
     try{
       assert.ok(groupBox(view,'terminal','Studio',count))
-      assert.ok(groupBox(view,'branch','Pico',main,count))
+      assert.ok(groupBox(view,'branch','Pico',count))
       assert.ok(panel.stateText(row,now).startsWith(idle+' 20'))
       assert.ok(panel.subagentText(row.subagents[1],now).includes(idle))
       assert.deepEqual(view.errors,[])

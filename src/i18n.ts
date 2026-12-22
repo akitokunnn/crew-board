@@ -7,7 +7,6 @@ const copy = {
   "卡住": "Stuck",
   "在干": "Working",
   "空闲": "Idle",
-  "主会话空闲": "Main idle",
   "○ 空闲（本轮已停，任务未结算）": "○ Idle (turn inactive, task still open)",
   "远程子任务列表可能不完整": "Remote child tasks may be incomplete",
   "跳转失败": "Could not open task",

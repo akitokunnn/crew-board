@@ -177,13 +177,15 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 换了要看的主机：旧主机的行立即撤下，换成新主机上次的快照（没有就清空），再读新主机。
       // updatedAt 取现在：面板只收比手上新的推送。
       const switchHost=async()=>{
-        const key=viewKey();raw=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
+        const key=viewKey(),before=raw,beforeSessions=snapshot.sessions;raw=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
         const epoch=++revision;pending=undefined;again=undefined
         const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
         if(stopped||key!==viewKey()||revision!==epoch)return
         blank=!cached?.updatedAt
         if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
-        snapshot={rows:raw,sessions:cached?.sessions,warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
+        // 首次切到全部主机还没有快照：手上的行本来就在范围内，先留着，不然要空白到本机冷扫描读完。
+        else if(key==='all')raw=before
+        snapshot={rows:raw,sessions:cached?.sessions??(key==='all'?beforeSessions:undefined),warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
         await publish();void refresh(true)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})

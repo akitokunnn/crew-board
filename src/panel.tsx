@@ -201,7 +201,6 @@ const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
-  const main=Number(group.running||!!group.lead?.running)
   const members=group.war?group.rows.filter(r=>!r.lead):[]
   const ended=members.filter(r=>!running(r)).length
   const toggle=()=>toggleCollapsed(group.key,open)
@@ -211,9 +210,8 @@ function GroupView({group}:{group:Group}){
         <Row align="center" gap="xs">
           <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
           <Box direction="row" shrink={false} align="center" gap="xs">
-            {group.status==='idle'&&<Badge tone="neutral">{tr('主会话空闲')}</Badge>}
             {group.status==='waiting-person'&&<Badge tone="warning">{tr('等你回复')}</Badge>}
-            {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
+            {working>0?<Badge tone="success">{working} {tr('在干')}</Badge>:group.running&&!group.war&&<Badge tone="success">{tr('在干')}</Badge>}
             {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
             {group.rows.length>0&&<Text muted size="sm">{open?'▾':'▸'}</Text>}
           </Box>

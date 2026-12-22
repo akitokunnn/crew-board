@@ -94,6 +94,31 @@ test('换主机不等旧主机那轮读完，旧主机迟到的结果不覆盖�
   } finally { releaseOld(); await worker.deactivate() }
 })
 
+test('首次切到全部主机还没有快照：先留着手上的行，不空白等本机读完；读完换成合并结果', async () => {
+  let mode: HostMode = 'follow', release: () => void = () => {}
+  const blocked = new Promise<void>(r => { release = r })
+  const source = {
+    view: () => ({ mode, name: 'local' }),
+    viewKey: () => mode === 'all' ? 'all' : '',
+    setMode: (next: HostMode) => { const changed = next !== mode; mode = next; return changed },
+    follow: async () => false,
+    load: async () => { if (mode === 'all') { await blocked; return { rows: [row('merged')], warnings: [], observedAt: Date.now() } } return { rows: [row('local')], warnings: [], observedAt: Date.now() } },
+    open: async () => 'terminal' as const, openPanel: async () => {}
+  }
+  const main = createWorker(source, { files: [] }), host = mockHost({ results: { 'statusBar.update': { ok: true } } })
+  const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
+  const until = async (id: string) => { for (let i = 0; i < 50 && (await worker.request('board.get')).rows[0]?.id !== id; i++) await new Promise(r => setTimeout(r, 10)); assert.deepEqual((await worker.request('board.get')).rows.map(r => r.id), [id]) }
+  try {
+    await until('local')
+    await worker.request('board.host', { mode: 'all' })
+    const switched = await worker.request('board.get')
+    assert.deepEqual(switched.rows.map(r => r.id), ['local'])
+    assert.equal(switched.enriching, true)
+    release()
+    await until('merged')
+  } finally { release(); await worker.deactivate() }
+})
+
 test('每台主机各存快照：换过去立即显示它上次的行，不把远程的行存成本机快照', async () => {
   let current = 'local', release: () => void = () => {}, releaseRemote: () => void = () => {}
   const blocked = new Promise<void>(r => { release = r }), remoteBlocked = new Promise<void>(r => { releaseRemote = r })
