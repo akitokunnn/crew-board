@@ -1,8 +1,8 @@
-export type Status = 'stuck' | 'waiting-person' | 'waiting-coordinator' | 'working' | 'done'
+export type Status = 'idle' | 'stuck' | 'waiting-person' | 'waiting-coordinator' | 'working' | 'done'
 export type Report = { subject: string; body?: string; url?: string }
 /** 会话里用 Agent 工具开的子代理；activityAt 缺失表示没有可判卡的活动信息。 */
 export type War = { id: string; name: string }
-export type Subagent = { id: string; title: string; type: string; model: string; status: 'working' | 'stuck' | 'done'; outcome?: 'aborted'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
+export type Subagent = { id: string; title: string; type: string; model: string; status: Exclude<Status,'waiting-coordinator'>; outcome?: 'aborted'; startedAt: number; completedAt?: number; activityAt?: number; tokens?: number; depth: number }
 export type BoardRow = {
   id: string; title: string; agent: string; model: string; effort: string; speed: string; tokens?:number;
   chatId: string; chat: string; workspace: string; branch: string;
@@ -24,22 +24,27 @@ export type BoardRow = {
   /** 派出这条活的主会话（Orca 会话 ID，来自事项所在的聊天）。 */
   owner?: string;
 }
-/** 正在跑的主会话：bot 的聊天（Home、主题聊天）和主人直接开的 agent 会话，不含派出去的 worker。 */
-export type MainSession = { id: string; title: string; paneKey?: string; host?: string }
+/** 主会话（仅派活还在时保留空闲的主会话）：bot 的聊天（Home、主题聊天）和主人直接开的 agent 会话，不含派出去的 worker。 */
+export type MainSession = { status?: 'working'|'idle'|'waiting-person'; id: string; title: string; paneKey?: string; host?: string }
 /** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
 export type HostMode = 'follow' | 'all'
 /** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */
 export type HostView = { mode: HostMode; name?: string; names?: Record<string, string>; local?: string }
-export type Snapshot = { rows: BoardRow[]; sessions?: MainSession[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
+export type Snapshot = { scope?:string; rows: BoardRow[]; sessions?: MainSession[]; updatedAt: number | null; error?: string; warnings?: string[]; enriching?:boolean; fromCache?:boolean; host?: HostView }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
 export const DAY = 24 * 60 * 60 * 1000
-export const IDLE = 15 * 60 * 1000
+export const STUCK_AFTER = 15 * 60 * 1000
 export const isWaiting = (s?: string) => s === 'blocked' || s === 'waiting'
 export const isSettled = (s?: string) => ['completed','failed','cancelled','canceled','stopped','abandoned','done'].includes(s ?? '')
-export const activeStatus = (state?:string): Status => isWaiting(state) ? 'waiting-person' : state==='done' ? 'waiting-coordinator' : 'working'
-const classifySubagent = (s: Subagent, now: number): Subagent => s.status === 'working' && s.activityAt !== undefined && now - s.activityAt >= IDLE ? { ...s, status: 'stuck' } : s
+// Orca 的 done 表示一轮结束；派活本身是否结算另看 work.state。
+export const activeStatus = (state?:string,idle=false,asking=false): Status =>
+  isWaiting(state) ? 'waiting-person' : asking ? 'waiting-coordinator' : idle || state==='done' || state==='idle' ? 'idle' : 'working'
+export const mainWorking = (s:MainSession) => !s.status || s.status==='working'
+export const workingTotal = (main:number,working:number) => main&&working?`${main} + ${working}`:`${main+working}`
+const classifySubagent = (s: Subagent, now: number): Subagent => s.status === 'working' && s.activityAt !== undefined && now - s.activityAt >= STUCK_AFTER ? { ...s, status: 'stuck' } : s
 export function groupStatus(subagents: Subagent[]): Status {
-  return subagents.some(s => s.status === 'stuck') ? 'stuck' : subagents.some(s => s.status === 'working') ? 'working' : 'done'
+  for(const status of ['stuck','waiting-person','working','idle'] as const)if(subagents.some(s=>s.status===status))return status
+  return 'done'
 }
 export function classify(row: BoardRow, now: number): BoardRow {
   const subagents = row.subagents?.map(s => classifySubagent(s, now))
@@ -49,7 +54,7 @@ export function classify(row: BoardRow, now: number): BoardRow {
   if (row.group && subagents) return { ...row, status: groupStatus(subagents) }
   if (row.status !== 'working') return row
   const at = Math.max(row.progressAt, row.activityAt ?? 0)
-  return { ...row, at, status: row.activityAt !== undefined && now - at >= IDLE ? 'stuck' : 'working' }
+  return { ...row, at, status: row.activityAt !== undefined && now - at >= STUCK_AFTER ? 'stuck' : 'working' }
 }
 // 行已结束但还有子代理在跑（如派活收尾后后台子代理仍在干），仍算进行中。
 export const running = (row: BoardRow) => row.status !== 'done' || !!row.subagents?.some(s => s.status !== 'done')
@@ -68,8 +73,8 @@ export function counts(rows: BoardRow[]) {
 declare module 'orca' {
   interface PluginRequests {
     'board.get': { output: Snapshot }
-    'board.open': { input: { id: string }; output: { ok: boolean; target?: 'terminal'|'worker'|'workspace'; error?: string } }
-    'board.report': { input: { id: string }; output: { opened?: boolean; subject?: string; body?: string; path?: string; error?: string } }
+    'board.open': { input: { id: string; host?:string }; output: { ok: boolean; target?: 'terminal'|'worker'|'workspace'; error?: string } }
+    'board.report': { input: { id: string; host?:string }; output: { opened?: boolean; subject?: string; body?: string; path?: string; error?: string } }
     'board.host': { input: { mode: HostMode }; output: { ok: boolean } }
     'board.refresh': { output: { ok: boolean } }
   }

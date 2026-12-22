@@ -4,7 +4,7 @@ import { fixture } from './fixtures'
 import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
 import type { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { DAY, IDLE, counts, visibleRows,type Snapshot } from './protocol'
+import { DAY, STUCK_AFTER, counts, visibleRows,type Snapshot } from './protocol'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -14,7 +14,7 @@ async function readySnapshot(get:()=>Promise<Snapshot>){
 }
 
 test('按真实活动、进度和 24 小时完成时间分类，不凭空推断档位',()=>{
-  const now=Date.now(), base={...fixture.rows[2],progressAt:now-IDLE-1,activityAt:now-IDLE-1,at:now-IDLE-1}
+  const now=Date.now(), base={...fixture.rows[2],progressAt:now-STUCK_AFTER-1,activityAt:now-STUCK_AFTER-1,at:now-STUCK_AFTER-1}
   const rows=visibleRows([{...base,id:'old'},{...base,id:'unknown',activityAt:undefined},{...base,id:'moved',activityAt:now},{...base,id:'recent',status:'done',completedAt:now-DAY+1},{...base,id:'expired',status:'done',completedAt:now-DAY-1}],now)
   assert.deepEqual(rows.map(r=>r.id),['old','moved','unknown','recent'])
   assert.deepEqual(counts(rows),{working:2,stuck:1})
@@ -48,7 +48,7 @@ test('只计派活进行中，等协调者仍未结算，完成不计',()=>{
   const now=Date.now(),bot={id:'b',name:'Bot'},item={number:1,title:'确认需求',status:'needs_you',chat:{id:'ch',title:'Home'},links:[],question:'请确认',updatedAt:now}
   const work={id:'1',dispatchId:'d',title:'New messages',agent:'codex',state:'working',startedAt:now,source:{title:'Home'}}
   const waiting=mergeRow(bot,work,item,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'blocked',title:'真实任务'})
-  const coord=mergeRow(bot,work,item,undefined,undefined,undefined,undefined,{orcaSessionId:'s',state:'done'})
+  const coord=mergeRow(bot,work,item,undefined,{asking:true},undefined,undefined,{orcaSessionId:'s',state:'done'})
   const loose=mergeRow(bot,work)
   assert.equal(waiting.title,'真实任务');assert.equal(loose.chatId,waiting.chatId)
   assert.equal(coord.status,'waiting-coordinator');assert.deepEqual(counts([waiting,coord,{...waiting,status:'done'}]),{working:0,stuck:0});assert.deepEqual(counts([loose,waiting]),{working:1,stuck:0})
@@ -60,7 +60,7 @@ test('追加 dispatch 追溯同一会话首发 effective，不继承其他会话
   assert.equal((await inheritedLaunch({...current,terminalResource:{endpointIncarnation:'structured:other'}},async()=>original))?.effort,null)
 })
 test('会话陈旧时，真实工具执行中和活动未知均不判卡；结束工具且无进度才判红',()=>{
-  const now=Date.now(),old=now-IDLE-1,agent={orcaSessionId:'s',state:'working',updatedAt:old}
+  const now=Date.now(),old=now-STUCK_AFTER-1,agent={orcaSessionId:'s',state:'working',updatedAt:old}
   const base={...fixture.rows[2],progressAt:old,at:old}
   const settled={state:'working',entries:[{kind:'tool',state:'completed'}]}
   const running={state:'working',entries:[{kind:'tool',state:'running'}]}
@@ -73,7 +73,7 @@ test('会话陈旧时，真实工具执行中和活动未知均不判卡；结�
 test('正式安装的 publisher key 自动识别，不写死 local',()=>{
   assert.equal(resolvePluginKey([{pluginKey:'publisher.crew-board',status:'running',panels:[{id:'crew-board'}]}]),'publisher.crew-board')
 })
-test('稳定轮询每个 bot 两次 CLI 加 agent 一次，失败只影响对应 bot，结束状态补读详情',async()=>{
+test('稳定轮询每个 bot 两次 CLI 加 agent 和 worktree ps 各一次，失败只影响对应 bot，结束状态补读详情',async()=>{
   let now=Date.now(),state='working',failed=false,botCount=1
   const calls:string[][]=[]
   const read=(async(...args:string[])=>{
@@ -90,8 +90,8 @@ test('稳定轮询每个 bot 两次 CLI 加 agent 一次，失败只影响对应
   const first=await source.load(orca);assert.equal(first.rows.length,1);assert.equal(first.rows.find(r=>r.status==='working')?.title,'实际标题')
   calls.length=0;const reopened=createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]});let coreBefore=false
   await reopened.load(orca,async data=>{coreBefore=true;assert.equal(data.rows.length,1);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)})
-  assert.equal(coreBefore,true);assert.equal(calls.length,3)
-  calls.length=0;now+=30000;await source.load(orca);assert.equal(calls.length,3);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)
+  assert.equal(coreBefore,true);assert.equal(calls.length,4)
+  calls.length=0;now+=30000;await source.load(orca);assert.equal(calls.length,4);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)
   calls.length=0;state='failed';now+=30000;const completed=await source.load(orca);assert.equal(calls.filter(a=>a.includes('worker-show')).length,1);assert.equal(completed.rows.find(r=>r.status==='done')?.completedAt,now)
   botCount=2;failed=true;now+=11*60000;const partial=await source.load(orca);assert.equal(partial.rows.length,1);assert.ok(partial.warnings.some(w=>w.includes('Bot1')))
 })
@@ -126,8 +126,8 @@ test('事件即时变黄并更新状态栏，跳转不发送消息',async()=>{
   assert.ok(host.callsOf('statusBar.update').some(c=>JSON.stringify(c).includes('"text":"1 在干"')&&JSON.stringify(c).includes('accent')))
   assert.ok(host.callsOf('statusBar.update').every(c=>JSON.stringify(c).includes('accent')))
   await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'done',receivedAt:Date.now()})
-  const coord=(await worker.request('board.get')).rows[0];assert.equal(coord.status,'waiting-coordinator');assert.equal(counts([coord]).working,0)
-  await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'working',receivedAt:Date.now()-IDLE-1})
+  const idle=(await worker.request('board.get')).rows[0];assert.equal(idle.status,'idle');assert.equal(counts([idle]).working,0)
+  await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'working',receivedAt:Date.now()-STUCK_AFTER-1})
   const active=(await worker.request('board.get')).rows[0];assert.equal(active.status,'working');assert.equal(active.activityAt,undefined)
   await worker.request('board.open',{id:'work'});assert.equal(opened,'work')
   await worker.command('board.open');assert.equal(opened,'panel')
@@ -189,10 +189,10 @@ const fakeOrca=()=>{const values=new Map<string,any>();return {storage:{get:asyn
 // 实机：配对期间 bot list 报过主机不可达，列表缓存 10 分钟还会持久化，主机恢复后警告一直不消；手动刷新也不重读。
 test('bot 列表：有主机不可达时警告写出主机名并每轮重读，恢复后下一轮警告消失；手动刷新不用缓存',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[]},read=readerOf(state)
-  let unreachable:{name:string}[]=[{name:'pc125'}]
+  let unreachable:{name:string}[]=[{name:'test-node'}]
   const reader=(async(...args:string[])=>args.join(' ')==='bot list'?(state.calls.push(args),{bots:[{id:'b',name:'Bot'}],unreachable}):read(...args)) as typeof cli
   const source=createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca(),bots=()=>state.calls.filter(a=>a.join(' ')==='bot list').length
-  assert.deepEqual((await source.load(orca)).warnings,['1 个 bot 主机不可达，其数据未计入：pc125'])
+  assert.deepEqual((await source.load(orca)).warnings,['1 个 bot 主机不可达，其数据未计入：test-node'])
   unreachable=[]
   assert.deepEqual((await source.load(orca,undefined,{core:false})).warnings,[],'只补本机会话的一轮也要重读')
   assert.equal(bots(),2)
@@ -344,12 +344,12 @@ test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker�
   const read=(async(...args:string[])=>{
     calls.push(args)
     const cmd=args.join(' ')
-    if(cmd==='bot list')return {bots:[{id:'b',name:'42'}],unreachable:[]}
+    if(cmd==='bot list')return {bots:[{id:'b',name:'Pico'}],unreachable:[]}
     if(cmd==='agent list')return {agents:[
-      {orcaSessionId:'home',kind:'chat',state:'working',paneKey:'p-home',title:'42',workspace:'42'},
-      {orcaSessionId:'topic',kind:'chat',state:'done',title:'42',workspace:'42'},
-      {orcaSessionId:'w1',kind:'chat',state:'working',title:'42'},
-      {orcaSessionId:'other',kind:'chat',state:'working',title:'42'},
+      {orcaSessionId:'home',kind:'chat',state:'working',paneKey:'p-home',title:'Pico',workspace:'Pico'},
+      {orcaSessionId:'topic',kind:'chat',state:'done',title:'Pico',workspace:'Pico'},
+      {orcaSessionId:'w1',kind:'chat',state:'working',title:'Pico'},
+      {orcaSessionId:'other',kind:'chat',state:'working',title:'Pico'},
       {orcaSessionId:'mine',kind:'chat',state:'working',title:'自己开的会话',workspace:'main'}],truncated:false}
     if(args[1]==='work')return {items:[
       {id:'1',dispatchId:'d1',title:'挂在主题下',agent:'codex',state:'working',startedAt:now-1000,source:{title:'派活看板'}},
@@ -364,7 +364,7 @@ test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker�
   }) as typeof cli
   const source=createSource(read,()=>now,{load:async(_n,_w,rows)=>rows})
   const result=await source.load(fakeOrca())
-  assert.deepEqual(result.sessions,[{id:'home',title:'42 · Home',paneKey:'p-home'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
+  assert.deepEqual(result.sessions,[{id:'home',title:'Pico · Home',paneKey:'p-home'},{id:'topic',title:'Pico · 派活看板',paneKey:undefined,status:'idle'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
   assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','topic'],['d2','topic'],['d3',undefined]])
   // 标题问过一次就记住，下一轮不再问。
   calls.length=0;await source.load(fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
@@ -373,8 +373,8 @@ test('Home 聊天派出去的活也挂到 Home 主会话下（事项里 Home 的
   const now=Date.now()
   const read=(async(...args:string[])=>{
     const cmd=args.join(' ')
-    if(cmd==='bot list')return {bots:[{id:'b',name:'42'}],unreachable:[]}
-    if(cmd==='agent list')return {agents:[{orcaSessionId:'home',kind:'chat',state:'working',title:'42'}],truncated:false}
+    if(cmd==='bot list')return {bots:[{id:'b',name:'Pico'}],unreachable:[]}
+    if(cmd==='agent list')return {agents:[{orcaSessionId:'home',kind:'chat',state:'working',title:'Pico'}],truncated:false}
     if(args[1]==='work')return {items:[{id:'1',dispatchId:'d1',title:'Home 派的',agent:'codex',state:'working',startedAt:now-1000,source:{title:'Home'}}]}
     if(args[1]==='item')return {items:[{number:1,title:'事项',chat:{id:'home',kind:'home',title:'Home'},links:[{kind:'dispatch',ref:'d1'}]}]}
     if(args[1]==='worker-show'||args[1]==='worker-list')return {}
@@ -384,7 +384,7 @@ test('Home 聊天派出去的活也挂到 Home 主会话下（事项里 Home 的
   }) as typeof cli
   const result=await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
   assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','home']])
-  assert.deepEqual(result.sessions?.map(s=>[s.id,s.title]),[['home','42 · Home']])
+  assert.deepEqual(result.sessions?.map(s=>[s.id,s.title]),[['home','Pico · Home']])
 })
 test('Orca 派活的 war 标记从任务书读；续派的任务书没写就沿 followUpOf 找首发那份；读过就记住',async()=>{
   const now=Date.now(),calls:string[][]=[]
@@ -433,4 +433,26 @@ test('board.refresh：立即做一次完整读取（含 Orca CLI），等读完�
     await Promise.all([first,second])
     assert.deepEqual(loads,[true,true]);assert.equal((await w.request('board.get')).rows[0].title,'点击后的一轮')
   }finally{await w.deactivate()}
+})
+
+test('主会话和 worker 都停在提示符时，仍在跑的后台子代理是唯一的在干项',async()=>{
+  const now=Date.now()
+  const row={...fixture.rows[2],sessionId:'work',owner:'home',subagents:[{id:'child',type:'',title:'审查',model:'',depth:1,startedAt:now,status:'working' as const}]}
+  const sessions=[{id:'home',title:'Home',paneKey:'p'}]
+  const main=createWorker({load:async()=>({rows:[row],sessions,observedAt:now,warnings:[]}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
+  const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  const bar=()=>host.callsOf('statusBar.update').at(-1) as {text:string}|undefined
+  try{
+    for(let i=0;i<100&&!bar();i++)await new Promise(r=>setTimeout(r,10))
+    assert.equal(bar()?.text,'1 + 2 在干')
+    const event={workspaceId:null,paneKey:'p',state:'working' as const,mainAgent:{state:'done' as const,stateStartedAt:now},receivedAt:now+1}
+    await worker.emit('agent.status.changed',event)
+    await worker.emit('agent.status.changed',{...event,paneKey:'w',sessionId:'work'})
+    assert.equal(bar()?.text,'1 在干')
+    const data=await worker.request('board.get')
+    assert.equal(data.sessions?.[0].status,'idle')
+    assert.equal(data.rows[0].status,'idle')
+    await worker.emit('agent.status.changed',{...event,paneKey:'w',sessionId:'work',mainAgent:{state:'working',stateStartedAt:now+2},receivedAt:now+2})
+    assert.equal(bar()?.text,'2 在干')
+  }finally{await worker.deactivate()}
 })

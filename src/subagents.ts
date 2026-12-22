@@ -1,7 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { t } from './i18n'
-import { DAY, IDLE, groupStatus, type BoardRow, type Subagent } from './protocol'
+import { DAY, STUCK_AFTER, groupStatus, type BoardRow, type Subagent } from './protocol'
 import type { Provider } from './local-transcripts'
 import type { Parsed } from './usage'
 
@@ -78,7 +78,7 @@ export async function attachSubagents(rows:BoardRow[],sessions:Session[],workspa
     const found=provider==='claude'?await claudeSubagent(path,p):p.spawn?[`codex:${p.spawn.root}`,codexSubagentOf(p)] as const:undefined
     if(!found?.[1])continue
     const [key,subagent]=found,children=bySession.get(key)??new Map<string,Subagent>()
-    if(provider==='claude'&&subagent.status==='working'&&p.pending?.length&&now-p.last>=IDLE){
+    if(provider==='claude'&&subagent.status==='working'&&p.pending?.length&&now-p.last>=STUCK_AFTER){
       const live=await (claudeSessions??=liveClaudeSessions(path))
       if(live&&!live.has(p.sessionId!))subagent.activityAt=p.last
     }

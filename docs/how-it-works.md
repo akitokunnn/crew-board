@@ -17,7 +17,9 @@
 - **Subagents**: Claude Code's Agent tool and Codex's spawned agents. They are listed under the task that started them, including dispatched Claude Code and Codex runs, or under their chat when that chat is not a dispatched task. Running ones count as working. A Claude Code subagent that was stopped, by you or by its main session, shows as **Stopped** and counts as finished.
 - **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`).
 
-Only the last 24 hours are read and shown.
+The session scan still covers the latest 24 hours. Crew saves a local summary of each finished, failed or stopped task it sees, once per host and task. Idle and waiting tasks stay open. History keeps up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Crew does not rescan older logs to fill gaps after time offline.
+
+Expand **Completed** for today. **This week** groups results by day starting Monday in the viewer’s local time. You can also select any of the previous six dates. At midnight the view returns to today. History keeps report links, paths and titles and flags missing files. For older tasks and full inline reports, see Orca items.
 
 ## Grouping and order
 
@@ -52,7 +54,7 @@ The session that dispatched the members, or that announced the war, is its lead.
 
 The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.
 
-An agent whose activity Orca cannot report is never called stuck.
+Orca reports an open worker as idle through `bot work list` or a finished turn (`done`). A request for human input or a pending coordinator question takes precedence. Elapsed time alone never makes a worker idle. A quiet worker needs evidence of inactivity and no running tool to be marked stuck. Crew counts working children separately even when their parent is idle.
 
 ## Refresh
 
@@ -70,7 +72,7 @@ An agent whose activity Orca cannot report is never called stuck.
 - Selecting a bot opens its home folder workspace, so selecting a bot and selecting a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca).
 - In practice the list a plugin gets holds only this machine's workspaces. When the id is not there, Crew asks each paired server with `orca worktree show --worktree id:<id> --environment <environment id>`, follows the one that has it and remembers the answer. Each switch writes one `[crew] workspace.changed …` line to `orca plugin logs akitokunnn.crew-board`.
 - Crew keeps the last snapshot of each host, and of **All hosts**, in its own storage. Switching shows that snapshot at once and refreshes in the background, without waiting for a read of the previous host.
-- For a paired server Crew runs the same read-only queries with `orca … --environment <environment id>`. There is no official way to read the server's own Crew snapshot (`plugin dev request` only reaches development plugins, and neither the CLI nor the host API reads files on another host), so rows that come from session logs stay local.
+- Crew reads `orca worktree ps --environment <id> --json` over the existing pairing. It uses the subagents Orca reports and recognizes dispatch launchers in command descriptions and current shell input. A child command may appear only while Orca lists it. Truncated or detached commands and older servers can leave gaps. Crew reads neither remote files nor the other plugin’s cache. The remote host needs no plugin.
 
 ## Access in detail
 
@@ -81,6 +83,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | Command | Why |
 | --- | --- |
 | `orca bot list`, `bot chats`, `bot work list`, `bot item list` | Bots, their chats, the work they dispatched and its reports |
+| `orca worktree ps` | Main agent state and child tasks. Crew parses command previews in memory and keeps only display fields. |
 | `orca agent list`, `agent read` | Which sessions are running. `agent read` checks the latest entries of a worker that has gone quiet, and keeps only their type and state |
 | `orca orchestration worker-list`, `worker-show`, `brief`, `inbox` | Worker state, model, the War Room line in a brief, and report paths. Reading the inbox does not mark anything as read |
 | `orca environment list`, `host name`, `worktree show`, `plugin list` | Paired servers, machine names, which server has a workspace, and Crew's own plugin id |
@@ -103,7 +106,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | --- | --- |
 | `workspace:read`, `agent:read` | List workspaces and agent activity |
 | `workspace:write` | Open a workspace, focus a terminal or open a report file, only when you click |
-| `storage:own` | Keep its own snapshot and read positions so the panel shows up instantly on the next start |
+| `storage:own` | Keep snapshots, history summaries and read positions. The panel loads history separately when expanded |
 
 Crew has no telemetry and makes no network requests of its own. It never runs dispatch commands, never edits your files and never changes Crew-Workflow's skills.
 

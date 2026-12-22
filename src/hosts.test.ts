@@ -8,12 +8,12 @@ import { fixture } from './fixtures'
 import type { BoardRow, HostMode } from './protocol'
 
 const row = (id: string): BoardRow => ({ ...fixture.rows[2], id })
-// 只有 env-42 上有 remote-only 这个工作区（插件的 workspace.list 不列配对服务器的工作区）。
+// 只有 env-studio 上有 remote-only 这个工作区（插件的 workspace.list 不列配对服务器的工作区）。
 const environments = (async (...args: string[]) => {
-  if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-42') throw new Error('selector_not_found'); return {} }
-  return { environments: [{ id: 'env-42', name: 'Studio' }] }
+  if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-studio') throw new Error('selector_not_found'); return {} }
+  return { environments: [{ id: 'env-studio', name: 'Studio' }] }
 }) as typeof cli
-const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-42' }]
+const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-studio' }]
 const logs: string[] = []
 const orca = { host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
 
@@ -40,29 +40,29 @@ test('跟随选中的远程主机读它的数据，全部模式合并各主机�
   assert.equal(await source.follow(orca, 'unknown'), false)
   assert.equal(await source.follow(orca, 'bot-home'), true)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
-  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=bot-home hostIds=local,runtime:env-42 source=environment env-42 (Studio) mode=follow')
+  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=bot-home hostIds=local,runtime:env-studio source=environment env-studio (Studio) mode=follow')
   assert.equal(await source.follow(orca, 'local-ws'), true)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Laptop' })
   assert.equal(await source.follow(orca, 'remote-only'), true)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
-  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=remote-only hostIds=(no match; paired host env-42) source=environment env-42 (Studio) mode=follow')
+  assert.equal(logs.at(-1), '[crew] workspace.changed workspaceId=remote-only hostIds=(no match; paired host env-studio) source=environment env-studio (Studio) mode=follow')
   assert.equal(await source.follow(orca, 'remote-only'), false)
   assert.equal(await source.follow(orca, 'unknown'), false)
   assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio' })
   const remote = await source.load(orca)
-  assert.deepEqual(remote.rows.map(r => [r.id, r.host]), [['env-42', 'env-42']])
-  assert.deepEqual(remote.sessions, [{ id: 'chat', title: 'Bot · Home', host: 'env-42' }])
+  assert.deepEqual(remote.rows.map(r => [r.id, r.host]), [['env-studio', 'env-studio']])
+  assert.deepEqual(remote.sessions, [{ id: 'chat', title: 'Bot · Home', host: 'env-studio' }])
   assert.deepEqual(remote.warnings, ['Studio · 慢'])
   await source.open(orca, remote.rows[0])
-  assert.deepEqual(opened, ['env-42'])
+  assert.deepEqual(opened, ['env-studio'])
   assert.equal(source.setMode('all'), true)
-  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Studio' }, local: 'Laptop' })
-  const all = await createHostsSource(make, (async () => ({ environments: [{ id: 'env-42', name: 'Studio' }, { id: 'gone', name: 'Old' }] })) as typeof cli, 'Laptop')
+  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-studio': 'Studio' }, local: 'Laptop' })
+  const all = await createHostsSource(make, (async () => ({ environments: [{ id: 'env-studio', name: 'Studio' }, { id: 'gone', name: 'Old' }] })) as typeof cli, 'Laptop')
   all.setMode('all')
   const merged = await all.load(orca)
-  assert.deepEqual(merged.rows.map(r => r.id), ['local', 'env-42'])
+  assert.deepEqual(merged.rows.map(r => r.id), ['local', 'env-studio'])
   // 全部主机：各主机的主会话合在一起，远程的带主机；读不到的主机只提示，不拖住其他主机。
-  assert.deepEqual(merged.sessions?.map(s => [s.id, s.host]), [['chat', undefined], ['chat', 'env-42']])
+  assert.deepEqual(merged.sessions?.map(s => [s.id, s.host]), [['chat', undefined], ['chat', 'env-studio']])
   assert.ok(merged.warnings.some(w => w.startsWith('Old') && w.includes('offline')))
 })
 
@@ -81,7 +81,7 @@ test('换主机不等旧主机那轮读完，旧主机迟到的结果不覆盖�
   const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
   try {
     await new Promise(r => setTimeout(r, 80))
-    await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: '42', terminals: [] } })
+    await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: 'Pico', terminals: [] } })
     let snapshot = await worker.request('board.get')
     assert.equal(snapshot.host?.name, 'Studio')
     for (let i = 0; i < 50 && snapshot.rows[0]?.id !== 'Studio'; i++) { await new Promise(r => setTimeout(r, 10)); snapshot = await worker.request('board.get') }
@@ -101,28 +101,28 @@ test('每台主机各存快照：换过去立即显示它上次的行，不把�
     view: () => ({ mode: 'follow' as const, name: current }),
     viewKey: () => current === 'local' ? '' : current,
     setMode: () => false,
-    follow: async (_orca: OrcaWorkerApi, id?: string) => { const next = id === 'bot-home' ? 'env-42' : 'local'; const changed = next !== current; current = next; return changed },
+    follow: async (_orca: OrcaWorkerApi, id?: string) => { const next = id === 'bot-home' ? 'env-studio' : 'local'; const changed = next !== current; current = next; return changed },
     load: async () => { const host = current; await (host === 'local' ? blocked : remoteBlocked); return { rows: [row(`${host}-fresh`)], warnings: [], observedAt: Date.now() } },
     open: async () => 'terminal' as const, openPanel: async () => {}
   }
   const cached = (id: string) => JSON.parse(JSON.stringify({ rows: [row(id)], updatedAt: Date.now() - 60000 }))
-  const host = mockHost({ results: { 'statusBar.update': { ok: true } }, storage: { 'board.snapshot.v1': cached('local-cached'), 'board.snapshot.v1:env-42': cached('remote-cached') } })
+  const host = mockHost({ results: { 'statusBar.update': { ok: true } }, storage: { 'board.snapshot.v1': cached('local-cached'), 'board.snapshot.v1:env-studio': cached('remote-cached') } })
   const main = createWorker(source, { files: [], saveMs: 0 })
   const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
   const rowsNow = async () => (await worker.request('board.get')).rows.map(r => r.id)
   const until = async (ids: string[]) => { for (let i = 0; i < 50 && JSON.stringify(await rowsNow()) !== JSON.stringify(ids); i++) await new Promise(r => setTimeout(r, 10)); assert.deepEqual(await rowsNow(), ids) }
   try {
     await until(['local-cached'])
-    await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: '42', terminals: [] } })
+    await worker.emit('workspace.changed', { context: { workspaceId: 'bot-home', branch: '', displayName: 'Pico', terminals: [] } })
     const switched = await worker.request('board.get')
     assert.equal(switched.fromCache, true)
     assert.deepEqual(switched.rows.map(r => r.id), ['remote-cached'])
     releaseRemote()
-    await until(['env-42-fresh'])
+    await until(['env-studio-fresh'])
     await worker.emit('workspace.changed', { context: { workspaceId: 'local-ws', branch: '', displayName: 'main', terminals: [] } })
     assert.deepEqual(await rowsNow(), ['local-cached'])
     const stored = host.data().storage
-    assert.deepEqual((stored['board.snapshot.v1:env-42'] as { rows: BoardRow[] }).rows.map(r => r.id), ['env-42-fresh'])
+    assert.deepEqual((stored['board.snapshot.v1:env-studio'] as { rows: BoardRow[] }).rows.map(r => r.id), ['env-studio-fresh'])
     assert.deepEqual((stored['board.snapshot.v1'] as { rows: BoardRow[] }).rows.map(r => r.id), ['local-cached'])
     release()
     await until(['local-fresh'])
@@ -148,7 +148,7 @@ test('同一台主机的读取排队，不同主机互不等待', async () => {
   const remote = source.load(orca)
   await new Promise(r => setTimeout(r, 10))
   assert.equal(gates.length, 2)
-  gates[1](); assert.deepEqual((await remote).rows.map(r => r.id), ['env-42'])
+  gates[1](); assert.deepEqual((await remote).rows.map(r => r.id), ['env-studio'])
   gates[0](); await first
   await new Promise(r => setTimeout(r, 10)); gates[2](); await second
   assert.deepEqual(overlap, [])
@@ -169,7 +169,7 @@ test('远程快速列表也标注主机，避免跳转到本机',async()=>{
   await source.follow(orca,'bot-home')
   let host:string|undefined
   await source.load(orca,async data=>{host=data.rows[0].host})
-  assert.equal(host,'env-42')
+  assert.equal(host,'env-studio')
 })
 
 test('全主机模式列举主机失败不能悄悄显示本机为全部',async()=>{
@@ -230,12 +230,12 @@ test('机器统一显示 Orca 报的设备名，不显示配对时存的 IP；�
   const readCli = (async (...args: string[]) => {
     asked.push(args)
     if (args[0] === 'host' && args[1] === 'name') {
-      if (args[3] === 'env-42') return { machineName: 'Akito-4090', platform: 'win32' }
+      if (args[3] === 'env-studio') return { machineName: 'Build-02', platform: 'win32' }
       if (args[3] === 'dead') throw new Error('offline')
-      return { machineName: 'Resonai01', platform: 'win32' }
+      return { machineName: 'Studio-01', platform: 'win32' }
     }
-    if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-42') throw new Error('selector_not_found'); return {} }
-    return { environments: [{ id: 'env-42', name: '172.22.11.11' }, { id: 'dead', name: '10.0.0.9' }] }
+    if (args[0] === 'worktree') { if (args[3] !== 'id:remote-only' || args[5] !== 'env-studio') throw new Error('selector_not_found'); return {} }
+    return { environments: [{ id: 'env-studio', name: '192.0.2.7' }, { id: 'dead', name: '192.0.2.9' }] }
   }) as typeof cli
   const make = (environment: string): Source => ({
     load: async () => ({ rows: [row(environment)], warnings: environment === 'local' ? [] : ['慢'], observedAt: 1 }),
@@ -243,17 +243,17 @@ test('机器统一显示 Orca 报的设备名，不显示配对时存的 IP；�
   })
   const source = createHostsSource(make, readCli, 'os-hostname')
   await source.load(orca)
-  assert.deepEqual(source.view(), { mode: 'follow', name: 'Resonai01' })
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Studio-01' })
   await source.follow(orca, 'remote-only')
   const remote = await source.load(orca)
-  assert.deepEqual(source.view(), { mode: 'follow', name: 'Akito-4090' })
-  assert.deepEqual(remote.warnings, ['Akito-4090 · 慢'])
+  assert.deepEqual(source.view(), { mode: 'follow', name: 'Build-02' })
+  assert.deepEqual(remote.warnings, ['Build-02 · 慢'])
   source.setMode('all')
   const all = await source.load(orca)
-  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-42': 'Akito-4090', dead: '10.0.0.9' }, local: 'Resonai01' })
-  assert.ok(all.warnings.includes('10.0.0.9 · 慢'))
+  assert.deepEqual(source.view(), { mode: 'all', names: { 'env-studio': 'Build-02', dead: '192.0.2.9' }, local: 'Studio-01' })
+  assert.ok(all.warnings.includes('192.0.2.9 · 慢'))
   // 设备名查到一次就记住，不每轮刷新都问。
   await source.load(orca)
-  assert.equal(asked.filter(a => a[0] === 'host' && a[3] === 'env-42').length, 1)
+  assert.equal(asked.filter(a => a[0] === 'host' && a[3] === 'env-studio').length, 1)
   assert.equal(asked.filter(a => a[0] === 'host' && a.length === 2).length, 1)
 })

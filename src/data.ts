@@ -1,9 +1,10 @@
+import { applyChildStates, localChildStates, paneState, createActivityReader, remoteChildren } from './activity'
 import { t } from './i18n'
 import { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { BoardRow, MainSession, Report, War } from './protocol'
 import { warOf } from './war'
-import { DAY, IDLE, activeStatus, isSettled } from './protocol'
+import { DAY, STUCK_AFTER, activeStatus, isSettled, isWaiting, running } from './protocol'
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
@@ -11,10 +12,10 @@ import { CORE_KEY,cacheGet,cacheSet,type CacheStore } from './cache'
 
 type Bot = { id: string; name: string; server?: { name: string; on: string } }
 type BotList = { bots: Bot[]; unreachable?: { name?: string }[] }
-export type Work = { id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
+export type Work = { idle?: boolean; id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
 export type ItemLink = { kind: string; ref: string; latest?: string | null; settledAt?: number | null; state?: string; report?: Report | null; reason?: string | null; pr?: string | null }
 export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string; kind?: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
-export type Worker = { dispatchId?:string; agentTerminalHandle?: string; resource?: { worktreeId?: string; endpointIncarnation?: string }; projection?: { provider?: { id?: string; model?: string }; workspace?: { id?: string } } }
+export type Worker = { asking?:boolean; activity?:string; dispatchId?:string; agentTerminalHandle?: string; resource?: { worktreeId?: string; endpointIncarnation?: string }; projection?: { provider?: { id?: string; model?: string }; workspace?: { id?: string } } }
 export type Launch = {model?:string|null;effort?:string|null;speed?:string|null}
 export type Detail = { dispatch?: { assigneePaneKey?: string; completedAt?: string | null; progressNote?: string; progressUpdatedAt?: string | number; followUpOf?:string|null }; worker?: { agentTerminalHandle?:string; worktreeId?:string; startOptions?: { launch?: { effective?: Launch } } }; projection?:Worker['projection']; terminalResource?: { worktreeId?:string; endpointIncarnation?:string; terminalHandle?:string } }
 export type Agent = { orcaSessionId: string; paneKey?: string; state?: string; updatedAt?: number; kind?: string; worktreeId?:string; title?:string; workspace?:string }
@@ -79,13 +80,14 @@ export function mergeRow(bot: Bot, work: Work, item?: Item, link?: ItemLink, wor
   const settled = isSettled(work.state)
   const knownCompletion=settled?date(link?.settledAt ?? detail?.dispatch?.completedAt):undefined
   const completedAt = settled ? knownCompletion ?? observedCompletion : undefined
-  const status = settled ? 'done' : activeStatus(terminal?.state ?? agent?.state)
+  const activity = isWaiting(worker?.activity) ? worker?.activity : terminal?.state ?? agent?.state ?? work.state
+  const status = settled ? 'done' : activeStatus(activity,work.idle,worker?.asking)
   const progressAt = Math.max(work.progressUpdatedAt ?? 0, date(detail?.dispatch?.progressUpdatedAt) ?? 0, work.startedAt)
   const report = link?.report ?? (link?.pr || work.pr ? { subject: t('查看 PR'), body: '', url: link?.pr ?? work.pr ?? undefined } : undefined)
   const progress = work.progressNote?.trim() || detail?.dispatch?.progressNote?.trim()
   const note = settled ? report?.subject || link?.reason || progress || t('已结束') : ''
   const agentAt = date(terminal?.stateStartedAt) ?? date(agent?.updatedAt)
-  const since = settled ? undefined : status==='working' ? Math.max(progressAt, agentAt ?? 0) : agentAt ?? progressAt
+  const since = settled ? undefined : status==='idle' ? agentAt : status==='working' ? Math.max(progressAt, agentAt ?? 0) : agentAt ?? progressAt
   return { id: work.dispatchId, title: taskTitle(work,item,agent), agent: work.agent || worker?.projection?.provider?.id || '',
     model: effective?.model || worker?.projection?.provider?.model || '', effort: effective?.effort || '', speed:effective?.speed==='fast'?'fast':'',
     ...chatInfo(bot,item,work), workspace: workspace?.name ?? work.workspace ?? '', branch: workspace?.branch ?? '',
@@ -98,7 +100,7 @@ export function mergeRow(bot: Bot, work: Work, item?: Item, link?: ItemLink, wor
 export function activityEvidence(agent:Agent|undefined,progressAt:number,now:number,history?:History):number|undefined {
   const at=date(agent?.updatedAt)
   if(at===undefined || at<=0 || agent?.state!=='working') return undefined
-  if(now-Math.max(progressAt,at)<IDLE)return at
+  if(now-Math.max(progressAt,at)<STUCK_AFTER)return at
   const tools=history?.entries?.filter(e=>e.kind==='tool')
   if(history?.state!=='working'||!tools?.length)return undefined
   if(tools.some(e=>!e.state||!['completed','failed','cancelled','canceled'].includes(e.state)))return undefined
@@ -111,7 +113,7 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
   if(candidates.length!==1)throw new Error(t('无法唯一识别 Crew 插件'))
   return candidates[0].pluginKey
 }
-export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader=createDispatchReader(),coreKey=CORE_KEY): Source {
+export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader|null=createDispatchReader(),coreKey=CORE_KEY): Source {
   type CachedDetail={value?:Detail;at:number;settled:boolean}
   type CoreCache={botCache?:BotList;botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][]}
   let botCache:CoreCache['botCache'],botAt=0,pluginKey:string|undefined,restoring:Promise<void>|undefined,keyPending:Promise<string>|undefined
@@ -125,8 +127,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   const chatTitles=new Map<string,string>(),looked=new Set<string>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
   let reading=Promise.resolve()
+  const activity=createActivityReader(readCli)
+  let childStates:ReturnType<typeof localChildStates>=new Map()
   const readLocal=(orca:OrcaWorkerApi,rows:BoardRow[],hints?:string[])=>{
-    const run=reading.then(()=>local.load(clock(),lastCore?.workspaces??[],rows,orca.storage,hints))
+    if(!local)return Promise.resolve(rows)
+    const run=reading.then(()=>local.load(clock(),lastCore?.workspaces??[],rows,orca.storage,hints)).then(rows=>applyChildStates(rows,childStates))
     reading=run.then(()=>{},()=>{})
     return run
   }
@@ -219,15 +224,30 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         }
         return contexts
       })()
-      const [{agents,truncated},{workspaces},contexts]=await Promise.all([
+      activity.start()
+      const [listing,{workspaces},contexts]=await Promise.all([
         readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
       ])
-      if(truncated)warnings.push(t('Agent 列表受限，未返回的活动按未知处理'))
+      // worker-list 的 activity 和 attention 只用本轮结果，不能复用首发时缓存的 worker-show。
+      type ActiveWorker={dispatchId:string;resource?:Worker['resource'];projection?:{stage?:{activity?:string};attention?:{categories?:string[]}}}
+      let active:Promise<ActiveWorker[]>|undefined
+      const activeWorkers=()=>active??=readCli<{workers?:ActiveWorker[]}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100').then(r=>r.workers??[],()=>[])
+      const checkWorkers=contexts.some(c=>c.candidates.some(w=>w.idle||!local&&!isSettled(w.state)))
+      const byDispatch=new Map(checkWorkers?(await activeWorkers()).map(w=>[w.dispatchId,w]):[])
+      const panes=activity.take(warnings,!local,new Map(listing.agents.map(a=>[a.orcaSessionId,a.updatedAt??0])))
+      const bySession=new Map(panes.filter(p=>p.orcaSessionId).map(p=>[p.orcaSessionId,p]))
+      const agents=listing.agents.map(a=>{
+        const pane=bySession.get(a.orcaSessionId)
+        return pane?{...a,state:paneState(pane),updatedAt:pane.updatedAt}:a
+      })
+      if(listing.truncated)warnings.push(t('Agent 列表受限，未返回的活动按未知处理'))
       const findWorkspace=workspaceIndex(workspaces),agentBySession=new Map(agents.map(a=>[a.orcaSessionId,a]))
       function current(w:Work){
         const d=details.get(w.dispatchId)?.value,resource=d?.terminalResource
-        const worker:Worker={projection:d?.projection,resource,agentTerminalHandle:resource?.terminalHandle??d?.worker?.agentTerminalHandle}
-        const inc=resource?.endpointIncarnation,sessionId=inc?.startsWith('structured:')?inc.slice(11):undefined
+        const live=byDispatch.get(w.dispatchId)
+        const asking=live?.projection?.attention?.categories?.some(c=>c==='input'||c==='approval')
+        const worker:Worker={asking,activity:live?.projection?.stage?.activity,projection:d?.projection,resource:live?.resource??resource,agentTerminalHandle:resource?.terminalHandle??d?.worker?.agentTerminalHandle}
+        const inc=live?.resource?.endpointIncarnation??resource?.endpointIncarnation,sessionId=inc?.startsWith('structured:')?inc.slice(11):undefined
         const agent=sessionId?agentBySession.get(sessionId):agents.find(a=>a.paneKey&&a.paneKey===d?.dispatch?.assigneePaneKey)
         const workspace=findWorkspace(d?.projection?.workspace?.id??resource?.worktreeId??d?.worker?.worktreeId??agent?.worktreeId)
         const progressAt=Math.max(w.progressUpdatedAt??0,date(d?.dispatch?.progressUpdatedAt)??0,w.startedAt)
@@ -238,29 +258,37 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const owner=sessionChat(item?.chat)?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
         return owner?{...row,owner}:row
       }
-      // 主会话：Orca 里正在干的 agent 会话，去掉派出去的 worker（派活记录里的会话，以及 Orca 正在运行的全部 worker）。
-      let workerSessions:Promise<Set<string>>|undefined
+      // 只给有进行中派活的空闲主会话留标题，不把所有已停的历史聊天列进来。
       const mainSessions=async(rows:BoardRow[],titled:boolean):Promise<MainSession[]>=>{
         const dispatched=new Set(rows.flatMap(r=>[r.sessionId,r.paneKey]).filter(Boolean))
-        let live=agents.filter(a=>a.state==='working'&&!dispatched.has(a.orcaSessionId)&&!(a.paneKey&&dispatched.has(a.paneKey)))
+        const owners=new Set(rows.filter(running).map(r=>r.owner))
+        let live=agents.filter(a=>{
+          if(dispatched.has(a.orcaSessionId)||a.paneKey&&dispatched.has(a.paneKey))return false
+          return a.state==='working'||isWaiting(a.state)||((a.state==='done'||a.state==='idle')&&owners.has(a.orcaSessionId))
+        })
         if(!live.length)return []
-        workerSessions??=readCli<{workers?:{resource?:{endpointIncarnation?:string|null}}[]}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100')
-          .then(r=>new Set((r.workers??[]).map(w=>w.resource?.endpointIncarnation??'').filter(x=>x.startsWith('structured:')).map(x=>x.slice(11))),()=>new Set<string>())
-        const busy=await workerSessions;live=live.filter(a=>!busy.has(a.orcaSessionId))
+        const busy=new Set((await activeWorkers()).map(w=>w.resource?.endpointIncarnation??'').filter(x=>x.startsWith('structured:')).map(x=>x.slice(11)))
+        live=live.filter(a=>!busy.has(a.orcaSessionId))
         // agent list 里 bot 聊天的标题是 bot 名；Home 这类没有事项的聊天，标题要问 bot chats。
         const unknown=live.filter(a=>!chatTitles.has(a.orcaSessionId)&&!looked.has(a.orcaSessionId))
         if(titled&&unknown.length){
           for(const a of unknown)looked.add(a.orcaSessionId)
           for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,`${bot.name} · ${c.title}`)}catch{/* 标题退回 agent list 的 */}}
         }
-        return live.map(a=>({id:a.orcaSessionId,title:chatTitles.get(a.orcaSessionId)||a.title||a.workspace||t('未命名会话'),paneKey:a.paneKey}))
+        return live.map(a=>{
+          const title=chatTitles.get(a.orcaSessionId)||a.title||a.workspace||t('未命名会话')
+          const session:MainSession={id:a.orcaSessionId,title,paneKey:a.paneKey}
+          if(a.state!=='working')session.status=isWaiting(a.state)?'waiting-person':'idle'
+          return session
+        })
       }
       const inWar=(row:BoardRow,war?:War|null)=>war?{...row,war}:row
-      const withReport=(row:BoardRow)=>{const path=row.status==='done'?reports.get(row.id):undefined;return path&&existsSync(path)?{...row,reportPath:path}:row}
+      const withReport=(row:BoardRow)=>{const path=local&&row.status==='done'?reports.get(row.id):undefined;return path&&existsSync(path)?{...row,reportPath:path}:row}
       // 第一帧只依赖 Orca 快速列表；不等 worker-show、首发回溯和本机会话文件。
       if(onCore){
         const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked,chatByTitle})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return inWar(owned(withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value))),chatByTitle,w,a?.item),wars.get(w.dispatchId))})))
-        await onCore({rows:quick,warnings:[...warnings],observedAt:now,sessions:await mainSessions(quick,false)})
+        const first=local?quick:remoteChildren(quick,panes)
+        await onCore({rows:first,warnings:[...warnings],observedAt:now,sessions:await mainSessions(first,false)})
       }
       const lookup=async(id:string,settled:boolean,force=false)=>{
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
@@ -285,16 +313,16 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const d=details.get(w.dispatchId),settled=isSettled(w.state)
         if(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))await lookup(w.dispatchId,settled,true)
       }
-      await findReports(contexts.flatMap(c=>c.candidates.filter(w=>isSettled(w.state)).map(w=>({id:w.dispatchId,at:c.linked.get(w.dispatchId)?.link.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)}))))
+      if(local)await findReports(contexts.flatMap(c=>c.candidates.filter(w=>isSettled(w.state)).map(w=>({id:w.dispatchId,at:c.linked.get(w.dispatchId)?.link.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)}))))
       const rows:BoardRow[]=[]
       for(const {bot,candidates,linked,chatByTitle} of contexts)for(const w of candidates){
         const {d,worker,sessionId,agent,workspace,progressAt}=current(w);let terminal:TerminalAgent|undefined
-        if(workspace&&!sessionId&&!isSettled(w.state)&&agent){
+        if(local&&workspace&&!sessionId&&!isSettled(w.state)&&agent){
           if(!terminalByWorkspace.has(workspace.id)){try{terminalByWorkspace.set(workspace.id,(await orca.host.call('agents.list',{workspaceId:workspace.id})).agents)}catch{terminalByWorkspace.set(workspace.id,[])}}
           terminal=terminalByWorkspace.get(workspace.id)?.find(a=>a.sessionId&&a.sessionId===agent.orcaSessionId)
         }
         let activityAt=activityEvidence(agent,progressAt,now)
-        if(!isSettled(w.state)&&agent?.state==='working'&&agent.updatedAt&&now-Math.max(progressAt,agent.updatedAt)>=IDLE){
+        if(!isSettled(w.state)&&!w.idle&&agent?.state==='working'&&agent.updatedAt&&now-Math.max(progressAt,agent.updatedAt)>=STUCK_AFTER){
           let history:History|undefined
           if(guardBudget-->0){try{const h=await readCli<History>('agent','read',`orca_session_id:${agent.orcaSessionId}`,'--limit','20');history={state:h.state,entries:h.entries?.map(e=>({kind:e.kind,name:e.name,state:e.state}))}}catch{/* 未知不判卡 */}}
           activityAt=activityEvidence(agent,progressAt,now,history)
@@ -307,9 +335,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
       for(const id of wars.keys())if(!seen.has(id))wars.delete(id)
       await persistCore(orca)
-      const sessions=await mainSessions(rows,true)
-      lastCore={rows,warnings,observedAt:now,workspaces,sessions}
-      return {rows:await readLocal(orca,rows),warnings,observedAt:now,sessions}
+      const enriched=local?rows:remoteChildren(rows,panes)
+      const sessions=await mainSessions(enriched,true)
+      if(local)childStates=localChildStates(panes)
+      lastCore={rows:enriched,warnings,observedAt:now,workspaces,sessions}
+      return {rows:await readLocal(orca,enriched),warnings,observedAt:now,sessions}
     },
     // editor.open 只开工作区内的文件，且只在该工作区里加标签页、不切过去；先 workspace.open 才看得见。
     async openReport(orca,path){

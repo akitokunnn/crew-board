@@ -2,6 +2,7 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import {generatedText} from './i18n'
 import * as panel from './panel'
 import { fixture } from './fixtures'
+import { dayStart, dateLabel, HISTORY_KEY } from './history'
 import { visibleRows } from './protocol'
 type View=Awaited<ReturnType<typeof mount>>
 const groupBox=(view:View,icon:string,title:string,...badges:string[])=>view.findAll({type:'ListItem'}).find(e=>
@@ -59,7 +60,7 @@ test('只有进行中且有进度才绘制进度行，时钟悬停区分等待�
   assert.ok(view.find({text:'↳ 全量构建中，无冲突'}));assert.ok(view.find({text:'↳ 等待协调者确认报告'}))
   await view.toggle({type:'Collapsible'})
   assert.equal(view.find({text:'↳ 完成任务不应显示这一行'}),null)
-  assert.ok(panel.rowTooltip(waiting).startsWith('● 本轮结束，在等协调 AI'))
+  assert.ok(panel.rowTooltip(waiting).startsWith('● 等待协调 AI 回复'))
   assert.ok(panel.rowTooltip({...waiting,status:'waiting-person'}).startsWith('● 等你回复'))
   assert.ok(panel.metadata(waiting).includes('等 AI 接手'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
   assert.deepEqual(view.errors,[]);await view.unmount()
@@ -159,43 +160,43 @@ test('标题显示当前主机名，切换「全部主机」发给 worker',async
 })
 test('进行中按主会话分组：在跑的带 ● 和计数，停了的保留标题不带 ●，没主会话的派活照常列',async()=>{
   const now=Date.now(),{progress:_p,...base}=fixture.rows[2]
-  const a={...base,id:'a',title:'迁移源码版',owner:'topic',chat:'42 · 换盘'},b={...base,id:'b',title:'清理缓存',owner:'topic',chat:'42 · 换盘'}
-  const c={...base,id:'c',title:'复核后收尾',owner:'gone',chat:'Merumeria · 测试代码隔离'},d={...base,id:'d',title:'外派任务',agent:'dispatch·codex'}
-  const sessions=[{id:'topic',title:'42 · 换盘'},{id:'home',title:'42 · Home'}]
+  const a={...base,id:'a',title:'迁移源码版',owner:'topic',chat:'Pico · 迁移'},b={...base,id:'b',title:'清理缓存',owner:'topic',chat:'Pico · 迁移'}
+  const c={...base,id:'c',title:'复核后收尾',owner:'gone',chat:'Atlas · 测试代码隔离'},d={...base,id:'d',title:'外派任务',agent:'dispatch·codex'}
+  const sessions=[{id:'topic',title:'Pico · 迁移'},{id:'home',title:'Pico · Home'}]
   const [m]=panel.machines([a,c,b,d],sessions,true)
   assert.equal(m.title,undefined,'跟随当前主机时不写机器一级')
-  assert.deepEqual(m.groups.map(g=>[g.title,g.running,g.rows.map(r=>r.id)]),[['42 · 换盘',true,['a','b']],['Merumeria · 测试代码隔离',false,['c']],['42 · Home',true,[]]])
+  assert.deepEqual(m.groups.map(g=>[g.title,g.running,g.rows.map(r=>r.id)]),[['Pico · 迁移',true,['a','b']],['Atlas · 测试代码隔离',false,['c']],['Pico · Home',true,[]]])
   assert.deepEqual(m.loose.map(r=>r.id),['d'])
   // 筛了聊天时，没派活的主会话不占组。
   assert.equal(panel.machines([a],sessions,false)[0].groups.length,1)
   const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[a,b,c,d],sessions})}}),view=await mount(panel,{host,locale:'zh-CN'})
   try{
-    assert.ok(groupBox(view,'bot','42 · 换盘','2 在干'));assert.ok(groupBox(view,'bot','42 · Home','在干'));assert.ok(groupBox(view,'branch','Merumeria · 测试代码隔离','1 在干'))
+    assert.ok(groupBox(view,'bot','Pico · 迁移','2 在干'));assert.ok(groupBox(view,'bot','Pico · Home','在干'));assert.ok(groupBox(view,'branch','Atlas · 测试代码隔离','1 在干'))
     assert.ok(view.find({text:'迁移源码版'}));assert.ok(view.find({text:'外派任务'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
     // 组能收起，收起后只剩标题行；刷新后仍是收起的。
-    await view.press(groupBox(view,'bot','42 · 换盘','2 在干')!)
-    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(groupBox(view,'bot','42 · 换盘','2 在干'))
+    await view.press(groupBox(view,'bot','Pico · 迁移','2 在干')!)
+    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(groupBox(view,'bot','Pico · 迁移','2 在干'))
     await view.post('board.changed',{updatedAt:now+1,rows:[a,b,c,d],sessions})
     assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(view.find({text:'复核后收尾'}))
-    await view.press(groupBox(view,'bot','42 · 换盘','2 在干')!);assert.ok(view.find({text:'迁移源码版'}))
+    await view.press(groupBox(view,'bot','Pico · 迁移','2 在干')!);assert.ok(view.find({text:'迁移源码版'}))
     // 只有在跑的主会话、没有派活时也不显示「没有在跑」。
     await view.post('board.changed',{updatedAt:now+2,rows:[],sessions:[sessions[1]]})
-    assert.ok(groupBox(view,'bot','42 · Home','在干'));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    assert.ok(groupBox(view,'bot','Pico · Home','在干'));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
 test('全部主机：每台机器一个一级标题，本机在前写机器名，组和派活挂在各自机器下',async()=>{
   const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Studio'},local:'Laptop'}
-  const remote={...base,id:'r',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},local={...base,id:'l',title:'本机的活',owner:'home',chat:'42 · Home',startedAt:now-1000}
+  const remote={...base,id:'r',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},local={...base,id:'l',title:'本机的活',owner:'home',chat:'Pico · Home',startedAt:now-1000}
   const loose={...base,id:'x',title:'远程没归属',host:'env',startedAt:now-5000}
-  const ms=panel.machines(visibleRows([remote,local,loose],now,false),[{id:'home',title:'42 · Home'}],true,view_)
-  assert.deepEqual(ms.map(m=>[m.title,m.groups.map(g=>g.title),m.loose.map(r=>r.id)]),[['Laptop',['42 · Home'],[]],['Studio',['Bot · 主轴'],['x']]])
-  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[remote,local,loose],sessions:[{id:'home',title:'42 · Home'}],host:view_})}}),locale:'zh-CN'})
+  const ms=panel.machines(visibleRows([remote,local,loose],now,false),[{id:'home',title:'Pico · Home'}],true,view_)
+  assert.deepEqual(ms.map(m=>[m.title,m.groups.map(g=>g.title),m.loose.map(r=>r.id)]),[['Laptop',['Pico · Home'],[]],['Studio',['Bot · 主轴'],['x']]])
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[remote,local,loose],sessions:[{id:'home',title:'Pico · Home'}],host:view_})}}),locale:'zh-CN'})
   try{assert.ok(view.find({text:'Laptop'}));assert.ok(view.find({text:'Studio'}));assert.ok(groupBox(view,'branch','Bot · 主轴','1 在干'));assert.ok(view.find({text:'远程没归属'}));assert.deepEqual(view.errors,[])}finally{await view.unmount()}
 })
 test('English lane headings',async()=>{
-  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'42 · Home'}]})}}),locale:'en-US'})
-  try{assert.ok(groupBox(view,'bot','42 · Home','Working'))}finally{await view.unmount()}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'Pico · Home'}]})}}),locale:'en-US'})
+  try{assert.ok(groupBox(view,'bot','Pico · Home','Working'))}finally{await view.unmount()}
 })
 test('点开打不开的行：轻提示，不带 Error 前缀、不是红色，下次操作或几秒后消失',async()=>{
   const row=fixture.rows[2]
@@ -261,22 +262,22 @@ test('进行中顺序稳定：组和组内按开始时间，刷新、tokens、�
   assert.deepEqual(order(urgent,[]),['|y:y2,y1','|x:x1,x2','loose1'])
 })
 test('全部主机：点机器标题收起这台机器下的全部组和派活，标题仍显示在干数，收起状态记住',async()=>{
-  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Akito-4090'},local:'Resonai01'}
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Build-02'},local:'Studio-01'}
   const war={id:'w1',name:'第一批'}
   const rows=[{...base,id:'r1',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},{...base,id:'r2',title:'远程战役',host:'env',owner:'lead',chat:'Bot · 主轴',war,startedAt:now-8000},
-    {...base,id:'r3',title:'远程没归属',host:'env',startedAt:now-5000},{...base,id:'l',title:'本机的活',owner:'home',chat:'42 · Home',startedAt:now-1000}]
-  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions:[{id:'home',title:'42 · Home'},{id:'remote-home',title:'37 · Home',host:'env'}],host:view_})}})
+    {...base,id:'r3',title:'远程没归属',host:'env',startedAt:now-5000},{...base,id:'l',title:'本机的活',owner:'home',chat:'Pico · Home',startedAt:now-1000}]
+  const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions:[{id:'home',title:'Pico · Home'},{id:'remote-home',title:'Luna · Home',host:'env'}],host:view_})}})
   const view=await mount(panel,{host,locale:'zh-CN'})
   try{
-    const machine=()=>groupBox(view,'terminal','Akito-4090')
+    const machine=()=>groupBox(view,'terminal','Build-02')
     assert.ok(machine()?.text.includes('3 在干'))
     await view.press(machine()!)
-    for(const text of ['远程的活','远程战役','远程没归属','37 · Home'])assert.equal(view.find({text}),null,text)
+    for(const text of ['远程的活','远程战役','远程没归属','Luna · Home'])assert.equal(view.find({text}),null,text)
     assert.ok(machine()?.text.includes('3 在干'),'收起后仍显示在干数')
     assert.ok(view.find({text:'本机的活'}),'别的机器不受影响')
     assert.deepEqual(view.persisted.plugin['board.collapsed'],['machine:env'],'收起状态存进 board.collapsed')
     await view.press(machine()!)
-    for(const text of ['远程的活','远程没归属','37 · Home'])assert.ok(view.find({text}),text)
+    for(const text of ['远程的活','远程没归属','Luna · Home'])assert.ok(view.find({text}),text)
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
@@ -330,5 +331,47 @@ test('刷新按钮英文提示，刷新请求失败时轻提示原因',async()=>
     assert.equal(button?.props.label,'Refresh now');assert.equal(button?.props.tooltip,'Re-read all data now')
     await view.press(button!)
     assert.ok(view.find({text:'worker busy'}));assert.equal(view.find({type:'IconButton'})?.props.disabled,false)
+  }finally{await view.unmount()}
+})
+
+test('主会话空闲、worker 空闲，机器和分组只计仍在跑的子代理，中英文一致',async()=>{
+  const now=Date.now(),sub={id:'sub',title:'Review',model:'',type:'',startedAt:now-60000,depth:1,status:'working' as const}
+  const row={...fixture.rows[2],owner:'home',host:'h',status:'idle' as const,since:now-20*3600000,subagents:[sub,{...sub,id:'other',title:'Lint',status:'idle' as const}]}
+  const data={updatedAt:now,rows:[row],sessions:[{id:'home',host:'h',title:'Pico',status:'idle' as const}],host:{mode:'all' as const,names:{h:'Studio'}}}
+  for(const [locale,main,idle,count] of [['zh-CN','主会话空闲','空闲','1 在干'],['en-US','Main idle','Idle','1 Working']]){
+    const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale})
+    try{
+      assert.ok(groupBox(view,'terminal','Studio',count))
+      assert.ok(groupBox(view,'branch','Pico',main,count))
+      assert.ok(panel.stateText(row,now).startsWith(idle+' 20'))
+      assert.ok(panel.subagentText(row.subagents[1],now).includes(idle))
+      assert.deepEqual(view.errors,[])
+    }finally{await view.unmount()}
+  }
+})
+
+test('已完成展开默认今天，本周逐日列出，历史和当前行不重复，主机切换隐藏其他主机历史',async()=>{
+  const now=Date.now(),today=dayStart(now),previous=dayStart(now,-1)
+  const a={...fixture.rows[4],id:'a',title:'今天的交付',completedAt:today,at:today}
+  const b={...a,id:'b',title:'昨天的交付',completedAt:previous,at:previous}
+  const remote={...a,title:'远程交付',host:'studio'}
+  const host=mockHost({storage:{[HISTORY_KEY]:JSON.parse(JSON.stringify([a,b,remote]))},requests:{'board.get':()=>({updatedAt:now,rows:[a]})}})
+  const view=await mount(panel,{host,locale:'zh-CN'})
+  try{
+    assert.equal(view.find({label:'完成时间'}),null)
+    await view.toggle({type:'Collapsible'})
+    assert.equal(view.findAll({text:a.title}).length,1)
+    assert.equal(view.find({text:b.title}),null)
+    assert.equal(view.find({text:remote.title}),null)
+    await view.select({label:'完成时间'},'week')
+    assert.ok(view.find({text:dateLabel(today)}))
+    if(new Date(now).getDay()!==1)assert.ok(view.find({text:dateLabel(previous)}))
+    await view.select({label:'完成时间'},String(previous))
+    assert.ok(view.find({text:b.title}))
+    await view.select({label:'完成时间'},'today')
+    await view.post('board.changed',{updatedAt:now+1,rows:[],scope:'studio',host:{mode:'follow',name:'Studio'}})
+    assert.ok(view.find({text:remote.title}))
+    assert.equal(view.find({text:a.title}),null)
+    assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })

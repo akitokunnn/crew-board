@@ -50,11 +50,12 @@ Orca first lists the access Crew asks for and prints the command that approves i
 
 | Mark | Status | Meaning |
 | --- | --- | --- |
-| 🟢 | **Working** | Running now. After 5 quiet minutes the row also says how long it has been idle. |
+| 🟢 | **Working** | Running now. After 5 quiet minutes the row also says how long since the last update. |
 | 🟡 | **Waiting for you** | The agent asked something and needs your answer. |
-| ⚪ | **Waiting for AI** | Its turn ended, and the AI that dispatched it has to act next. |
+| ○ | **Idle** | Orca reports the turn has stopped while the task is still open. Idle and waiting agents are excluded from Working. |
+| ⚪ | **Waiting for AI** | The worker needs an answer or approval from its coordinator. |
 | 🔴 | **Stuck** | No activity for 15 minutes, or 3 hours for dispatched Claude Code and Gemini runs and long Codex commands. |
-| ✓&nbsp;×&nbsp;■ | **Completed** | Finished, failed or stopped. Kept for 24 hours. |
+| ✓&nbsp;×&nbsp;■ | **Completed** | Finished, failed or stopped. Expand for Today or switch to This week for a daily breakdown. |
 
 Agents sit under the chat or session that dispatched them, and any group folds. The status bar keeps the count in view: `4 + 10 Working` means 4 main sessions running and 10 dispatched agents working.
 
@@ -74,7 +75,7 @@ A [crew war](https://github.com/akitokunnn/Crew-Workflow#four-ways-of-working) s
 By default the panel follows the machine of the workspace or bot you select. **All hosts** puts every machine under its own heading; a slow or offline one never holds up the rest.
 
 > [!NOTE]
-> Paired servers show their Orca bot workers and main sessions. Dispatched CLI runs and subagents are read from local session logs, so they appear for this machine only.
+> Paired servers need no Crew installation. Alongside main sessions and bot workers, Crew shows subagents Orca lists and dispatched runs it can identify from commands. Truncated commands, detached runs and older servers can leave gaps. Full logs stay on the execution host.
 
 ## What it can read
 
@@ -82,14 +83,14 @@ Crew is a `trusted-worker` plugin: Orca does not sandbox it, because a sandboxed
 
 | It reads | To show |
 | --- | --- |
-| Orca's own data, through the local `orca` CLI | Workers, main sessions, task briefs (only to find the War Room line), reports and machine names |
+| Orca's own data, through the local `orca` CLI | Workers, main sessions, subagents, dispatch commands, task briefs (only to find the War Room line), reports and machine names |
 | Claude Code and Codex session logs in `~/.claude` and `~/.codex` | Dispatched runs, subagents, chat titles and token counts |
 | The brief and log files of dispatched runs | Progress, result and War Room |
 | The list of running processes, only when a dispatched run has gone silent | Whether that run has ended |
 
 - **Nothing is uploaded.** Crew makes no network requests. For paired servers it asks the `orca` CLI, which uses the pairing you already set up.
 - **Nothing is changed.** It never starts or stops agents and never edits your files. It opens a workspace, terminal, report or link only when you click.
-- **Little is stored.** Its own plugin storage holds what the rows show (titles, latest progress, token counts), file paths and reading positions, never whole conversations.
+- **History stays local.** Crew keeps summaries of results it sees for up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Summaries include titles, durations, tokens and report locations. Report bodies and full conversations stay out of history. For older tasks, see Orca items.
 
 The source is plain TypeScript with no build step and no runtime dependencies, so you can check. The [full list of commands, files and Orca permissions](docs/how-it-works.md#access-in-detail) is in the docs.
 

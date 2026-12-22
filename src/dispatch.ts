@@ -1,7 +1,7 @@
 import { stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
-import { DAY, IDLE, type BoardRow, type War } from './protocol'
+import { DAY, STUCK_AFTER, type BoardRow, type War } from './protocol'
 import { claudeTokens,createUsageState,ingestUsage,enrichUsage,promptKey,type Parsed } from './usage'
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
@@ -252,7 +252,7 @@ export async function scanTranscript(path:string,provider:Provider,now:number,ol
 export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId?:string):BoardRow {
   const result=run.completedAt??(log?.completed?log.at:undefined),aborted=result===undefined&&run.endedAt!==undefined
   const end=result??run.endedAt,failed=run.exit!==undefined?run.exit!==0:log?.failed===true
-  const at=log?.at??run.startedAt,limit=run.executor==='codex'&&!log?.commandRunning?IDLE:3*60*60*1000
+  const at=log?.at??run.startedAt,limit=run.executor==='codex'&&!log?.commandRunning?STUCK_AFTER:3*60*60*1000
   const status=end!==undefined?'done':now-at>=limit?'stuck':'working'
   const progress=status==='stuck'?['可能已中断',log?.progress].filter(Boolean).join(' · '):status==='working'?log?.progress:undefined
   return {id:run.id,title:run.title,agent:`dispatch·${run.executor}`,model:run.model??'',effort:run.effort??'',speed:run.fast?'fast':'',tokens:log?.tokens,chatId:`dispatch:${run.parent}`,chat:`dispatch · ${run.provider}`,workspace:run.workdir??'',branch:'',workspaceId,status,outcome:aborted?'aborted':end!==undefined?(failed?'failed':'success'):undefined,progress,note:[`模式：${run.mode??''}`,run.log&&`日志：${run.log}`,progress].filter(Boolean).join('\n'),startedAt:run.startedAt,completedAt:end,at:end??at,progressAt:at,since:end===undefined?at:undefined}

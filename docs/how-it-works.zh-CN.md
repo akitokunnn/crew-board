@@ -17,7 +17,9 @@
 - **子代理**：Claude Code 用 Agent 工具开的，和 Codex 开出来的。列在开它的任务下（包括外派的 Claude Code 和 Codex）；那个聊天不是派活时，列在聊天下。在跑的计入「在干」。被停掉的 Claude Code 子代理，不管是你停的还是主会话停的，显示「已停止」，算结束。
 - **主会话**：bot 的聊天（Home 或主题聊天），或你自己开的 agent 会话。从 Orca 的 agent 状态读（`orca agent list`，由 `agent.status.changed` 保持最新），不含 Orca worker（`orca orchestration worker-list`）。
 
-只读取和显示最近 24 小时的。
+会话文件仍只扫描最近 24 小时。Crew 把看到的已完成、失败和停止的任务记在本机，最多保留 7 个自然日、200 条、192 KiB，先到哪个上限就按哪个裁剪。空闲和等待不算结束，同一台机器的同一任务只记一次。关机期间错过的记录不会从更早的日志回填。
+
+展开「已完成」默认看今天，切到「本周」按查看电脑的本地时间从周一算起，也可以直接选过去六天中的某一天。跨日后回到今天。历史保留报告链接、文件位置和标题，文件移走会提示。更早的任务和未保留的报告正文请到 Orca 事项查看。
 
 ## 分组和顺序
 
@@ -52,7 +54,7 @@ Orca worker 和外派都认，Claude Code 和 Codex 都算。续派的任务书�
 
 状态栏写「4 + 10 在干」：在跑的主会话 + 派出去在干的，悬停看细分。只有一类时只写总数，有卡住的才多出「· N 卡住」。
 
-Orca 报不出活动情况的 agent，不会判成卡住。
+任务未结算时，Crew 按 `bot work list` 的空闲标记或会话本轮结束（`done`）显示「空闲」。需要真人回复、等待协调 AI 答复时优先显示等待。多久没动不决定空闲。只有确认 worker 没有工具在跑且长时间无活动，才会判卡住。父任务空闲时，仍在跑的子代理照常单独计数。
 
 ## 刷新
 
@@ -70,7 +72,7 @@ Orca 报不出活动情况的 agent，不会判成卡住。
 - 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区都会触发 `workspace.changed`。worker 在 `workspace.list` 里查这个工作区：`hostId` 是 `runtime:<环境 ID>` 就是配对服务器；`local`、`ssh:…` 和空值都算本机（SSH 工作区仍由本机 Orca 运行）。
 - 插件实际拿到的列表只有本机工作区。查不到时，Crew 用 `orca worktree show --worktree id:<id> --environment <环境 ID>` 逐台问配对服务器，跟随有它的那台，并记住结果。每次切换都会在 `orca plugin logs akitokunnn.crew-board` 里写一行 `[crew] workspace.changed …`。
 - 每台主机和「全部主机」的最近一次快照都存在插件自己的存储里。切换时先显示快照，再在后台刷新，不等上一台读完。
-- 对配对服务器，Crew 用 `orca … --environment <环境 ID>` 跑同样的只读查询。官方没有办法读服务器上那份 Crew 的快照（`plugin dev request` 只能找开发版插件，命令行和主机 API 都读不了另一台主机的文件），所以来自会话记录的行只在本机显示。
+- Crew 通过已有配对通道只读查询 `orca worktree ps --environment <环境 ID> --json`。面板显示 Orca 列出的子代理，并从命令描述和正在执行的 shell 输入里识别外派启动器。远程任务可能只在 Orca 列出它时可见。命令被截断、脱离启动进程或旧版服务器缺少数据时，可能漏掉部分任务。对端无需安装 Crew，插件不读取远程文件或另一份 Crew 的缓存。
 
 ## 权限明细
 
@@ -81,6 +83,7 @@ Crew 以 `trusted-worker` 运行，因为它要读沙箱面板读不到的本机
 | 命令 | 用途 |
 | --- | --- |
 | `orca bot list`、`bot chats`、`bot work list`、`bot item list` | bot、它们的聊天、派出去的活和报告 |
+| `orca worktree ps` | 主代理状态和子任务。命令预览只在内存中解析，只保留展示字段 |
 | `orca agent list`、`agent read` | 哪些会话在跑。`agent read` 只查没了动静的 worker 的最近几条记录，只留类型和状态 |
 | `orca orchestration worker-list`、`worker-show`、`brief`、`inbox` | worker 状态、模型、任务书里的 War Room 标记、报告路径。读收件箱不会改已读状态 |
 | `orca environment list`、`host name`、`worktree show`、`plugin list` | 配对服务器、机器名、工作区在哪台服务器上、Crew 自己的插件 ID |
@@ -103,7 +106,7 @@ Crew 以 `trusted-worker` 运行，因为它要读沙箱面板读不到的本机
 | --- | --- |
 | `workspace:read`、`agent:read` | 列出工作区和 agent 活动 |
 | `workspace:write` | 打开工作区、聚焦终端、打开报告文件，只在你点击时用 |
-| `storage:own` | 存自己的快照和读取位置，下次启动立刻有内容 |
+| `storage:own` | 存自己的快照、历史摘要和读取位置。历史在展开时单独读 |
 
 Crew 不做统计，自己不发网络请求。它不运行派活命令，不改你的文件，也不改 Crew-Workflow 的技能。
 

@@ -14,8 +14,8 @@ export const hostOfWorkspace = (hostId?: string | null) => hostId?.startsWith('r
 /** viewKey：正在看的是哪台主机（本机跟随为空串，全部模式为 all，否则是环境 ID），用来分开存快照、丢弃换主机前的结果。 */
 export type HostsSource = Source & { view(): HostView; viewKey(): string; setMode(mode: HostMode): boolean; follow(orca: OrcaWorkerApi, workspaceId?: string): Promise<boolean> }
 
-// 远程主机只读它的 Orca CLI（--environment），本机会话文件（dispatch 外派、子代理）只属于本机。
-const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, { load: async (_now, _workspaces, rows) => rows }, `${CORE_KEY}:${environment}`)
+// 远程主机只读 Orca CLI（含 worktree ps 的子任务），不读本机会话文件。
+const remoteSource = (environment: string) => createSource(cliOn(environment), Date.now, null, `${CORE_KEY}:${environment}`)
 
 // 全部模式下本机读完后，最多再等远程主机这么久；没读完的先用它上一次的结果，读完再补推。
 const GRACE = 500
