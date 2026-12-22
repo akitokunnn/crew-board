@@ -1,0 +1,108 @@
+<p align="center">
+  <img src="assets/icon.png" width="88" alt="Crew 图标：一列状态点，一个带着两个">
+</p>
+
+<h1 align="center">Crew</h1>
+
+<p align="center">
+  <b>派出去的 agent，一屏看全。</b><br>
+  <a href="https://github.com/stablyai/orca">Orca</a> 侧边栏面板：谁在干、谁卡住了、谁在等你，一眼就知道。
+</p>
+
+<p align="center">
+  <a href="https://github.com/akitokunnn/crew-board/tags"><img src="https://img.shields.io/github/v/tag/akitokunnn/crew-board?sort=semver&label=version&color=5a5fdc" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/Orca-1.4.290%2B-5a5fdc" alt="需要 Orca 1.4.290 或更新版本">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT 许可证"></a>
+</p>
+
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#怎么看">怎么看</a> ·
+  <a href="#它能读什么">它能读什么</a> ·
+  <a href="docs/how-it-works.zh-CN.md">工作原理</a> ·
+  <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/hero-narrow-zh-dark.webp">
+    <source media="(max-width: 640px)" srcset="assets/hero-narrow-zh-light.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-zh-dark.webp">
+    <img src="assets/hero-zh-light.webp" width="820" alt="Crew 面板。全部主机：一个 War Room 里有 agent 在等你回复，构建服务器上有一个卡住。当前主机：在跑的 agent 和它们的子代理，以及一份展开的完成报告。">
+  </picture>
+</p>
+
+- **一屏看全。** Orca bot worker，Codex、Claude Code、Gemini CLI 外派，还有它们开的子代理。
+- **有事的排前面。** 卡住的、等你回复的会高亮，并排在前面。
+- **跨电脑。** 切到「全部主机」，本机和每台配对的 Orca 服务器放在一起看。
+- **该有的都在行里。** 模型、思考档、用时、tokens、最新进度。点标题跳到那个 agent，点「报告」看它交了什么。
+- **只读，不外传。** 不做统计，不上传，自己不连任何网络。
+
+## 安装
+
+```sh
+orca plugin install akitokunnn/crew-board
+```
+
+Orca 会先列出 Crew 要的权限，并给出批准用的命令。装好后在右侧边栏打开 **Crew**。界面跟随 Orca 的语言，中文或英文。
+
+## 怎么看
+
+| 标记 | 状态 | 意思 |
+| --- | --- | --- |
+| 🟢 | **在干** | 正在跑。安静超过 5 分钟，会写出多久没动。 |
+| 🟡 | **等你回复** | 它问了问题，要你回答。 |
+| ⚪ | **等 AI 接手** | 这一轮结束了，等派它的 AI 接着处理。 |
+| 🔴 | **卡住** | 15 分钟没有动静；外派的 Claude Code、Gemini 和 Codex 的长命令是 3 小时。 |
+| ✓&nbsp;×&nbsp;■ | **已完成** | 完成、失败或已停止，保留 24 小时。 |
+
+agent 列在派它的聊天或会话下面，每个组都能收起。状态栏一直显示数量：「4 + 10 在干」就是 4 个主会话在跑，派出去的有 10 个在干。
+
+### War Room
+
+[crew war](https://github.com/akitokunnn/Crew-Workflow/blob/main/README.zh-CN.md#四种做法) 是把一件大活拆给好几个 agent 一起做。Crew 把它们收进同一个 **War Room**，Codex 和 Claude Code 都算，写明领头是谁，并用进度条显示结束了几个。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/war-room-zh-dark.webp">
+    <img src="assets/war-room-zh-light.webp" width="400" alt="一个 War Room 的推进过程：等你回复的 agent 得到答复后继续干，其他的陆续完成，进度从 1/4 走到 3/4。">
+  </picture>
+</p>
+
+### 多台电脑
+
+面板默认跟随你选中的工作区或 bot 所在的机器。切到「全部主机」，每台机器一个标题；慢的或离线的不会拖住其他机器。
+
+> [!NOTE]
+> 配对服务器显示它的 Orca bot worker 和主会话。命令行外派和子代理是从本机会话记录里读的，所以只在本机显示。
+
+## 它能读什么
+
+Crew 是 `trusted-worker` 插件，Orca 不会把它关进沙箱，因为沙箱里的面板读不到本机会话记录。它碰的东西都在这里：
+
+| 读什么 | 用来显示什么 |
+| --- | --- |
+| Orca 自己的数据，通过本机 `orca` 命令行 | worker、主会话、任务书（只为找 War Room 那一行）、报告、机器名 |
+| `~/.claude` 和 `~/.codex` 里 Claude Code、Codex 的会话记录 | 外派、子代理、聊天标题、tokens |
+| 外派的任务书和日志文件 | 进度、结果、属于哪个 War Room |
+| 正在运行的进程列表，只在某个外派没了动静时才查 | 它是不是已经退出 |
+
+- **不上传。** Crew 自己不发任何网络请求。看配对服务器时，是请 `orca` 命令行走你已经配好的连接去问。
+- **不改动。** 不启动、不停止 agent，不改你的文件。只有你点了，才会打开工作区、终端、报告或链接。
+- **存得很少。** 插件自己的存储里只有行上显示的内容（标题、最新进度、tokens）、文件路径和读到哪里，不存整段对话。
+
+源码就是 TypeScript，没有构建步骤，也没有运行时依赖，可以自己看。[全部命令、文件和 Orca 权限](docs/how-it-works.zh-CN.md#权限明细)写在文档里。
+
+## 和 Crew-Workflow 一起用
+
+[Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow/blob/main/README.zh-CN.md) 是一组让多个 AI 协作干活的技能，有四种做法：solo、duo、crew mission、crew war。Crew 是配套的看板：认得出它的 `dispatch` 技能起的外派，并把每场 crew war 收成一个 War Room。
+
+不装它也能用 Crew：Orca bot worker、Claude Code 和 Codex 的子代理照样显示。
+
+## 更多
+
+- [工作原理](docs/how-it-works.zh-CN.md)：分组、刷新、跟随主机、权限明细
+- [开发](docs/how-it-works.zh-CN.md#开发)
+- [反馈问题](https://github.com/akitokunnn/crew-board/issues)
+
+[MIT](LICENSE)

@@ -1,0 +1,121 @@
+# Crew 工作原理
+
+[English](how-it-works.md) · [回到 README](../README.zh-CN.md)
+
+- [agent 从哪来](#agent-从哪来)
+- [分组和顺序](#分组和顺序)
+- [一行里有什么](#一行里有什么)
+- [刷新](#刷新)
+- [跟随主机](#跟随主机)
+- [权限明细](#权限明细)
+- [开发](#开发)
+
+## agent 从哪来
+
+- **Orca bot worker**：你的 Orca bot 通过 Orca orchestration 派出去的 agent。
+- **外派**：[Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow) 的 `dispatch` 技能起的 Codex、Claude Code、Gemini CLI。Crew 在 Claude Code 和 Codex 的会话记录里认它的启动器（`run_codex.py`、`run_claude.py`、`run_gemini.py`）。
+- **子代理**：Claude Code 用 Agent 工具开的，和 Codex 开出来的。列在开它的任务下（包括外派的 Claude Code 和 Codex）；那个聊天不是派活时，列在聊天下。在跑的计入「在干」。被停掉的 Claude Code 子代理，不管是你停的还是主会话停的，显示「已停止」，算结束。
+- **主会话**：bot 的聊天（Home 或主题聊天），或你自己开的 agent 会话。从 Orca 的 agent 状态读（`orca agent list`，由 `agent.status.changed` 保持最新），不含 Orca worker（`orca orchestration worker-list`）。
+
+只读取和显示最近 24 小时的。
+
+## 分组和顺序
+
+「进行中」分三级：
+
+1. 机器，只在「全部主机」时有，本机在前。
+2. War Room 和主会话，同一级。
+3. worker、外派和子代理，缩进列在下面。
+
+每个标题都有简短计数，都能收起，收起后刷新也保持。找不到主会话的派活排在该机器最后。
+
+顺序稳定：组和行按开始时间排，只有新增或完成才变。卡住和等你回复的排在前面。
+
+### War Room
+
+任务书里有这场 war 的标记行，就归进它的 War Room。Crew-Workflow 会把这行放在 crew war 每份任务书的开头：
+
+```text
+War: <YYYYMMDD>-<HHMM>-<slug> <名字>
+```
+
+Orca worker 和外派都认，Claude Code 和 Codex 都算。续派的任务书没写这行时，归它续的首发任务书的 war。没有这行的，不靠猜测归组。
+
+派出成员的会话，或宣布开 war 的会话，就是领头。它写在框里，不再另列标题。成员有两个以上才显示进度条，数的是已结束的成员，不含领头。成员全部结束后，整个 War Room 移到「已完成」。
+
+## 一行里有什么
+
+- agent、用时、状态、模型、思考档和 `fast`。模型和思考档有实际证据时才显示。
+- tokens、最新进度，以及它开的子代理。
+- 完成的行有「报告」：报告文件在某个 Orca 工作区里，就用 Orca 编辑器打开；是 PR 链接就用浏览器打开；否则在面板里展开正文。
+- 点标题跳到它的终端或工作区。
+
+状态栏写「4 + 10 在干」：在跑的主会话 + 派出去在干的，悬停看细分。只有一类时只写总数，有卡住的才多出「· N 卡住」。
+
+Orca 报不出活动情况的 agent，不会判成卡住。
+
+## 刷新
+
+- Crew 盯着 Orca 的数据文件，有变化才重读 Orca，不一直轮询命令行。最多隔 3 分钟完整读一次。这些文件在 `%APPDATA%` 下找；找不到时（如 macOS 和 Linux）改为每 30 秒读一次 Orca。
+- Windows 和 macOS 上还会监听 Claude Code 和 Codex 的会话目录，新子代理马上出现。漏掉事件或系统不支持时，靠每 30 秒一次的扫描补上。
+- 右上角的刷新按钮把当前视图全部重读一遍：所有主机、bot 列表、worker 状态和会话。读取失败后点它就是重试。
+- `orca bot list` 报有 bot 主机不可达时，警告会写出是哪台，并且每轮都重读 bot 列表，主机恢复后下一次刷新警告就消失。
+
+## 跟随主机
+
+- 「跟随当前主机」（默认）显示你选中的工作区或 bot 所在的主机，标题写着它的名字。「全部主机」显示本机和每台配对服务器，worker 和主会话一起计数。
+- 机器名用各台 Orca 报的设备名（`orca host name`），不用配对时的地址；读不到才用保存的环境名。
+- 「全部主机」时各台并行读取，先显示上次的快照；慢或离线的主机先用它上次的数据并提示一行，读到后再补上。
+- 插件的面板和 worker 总在你操作的那台电脑上运行，不会在配对的服务器上运行。客户端连着服务器时，跑的是客户端自己的 Crew，不是服务器上装的那份。
+- 选中 bot 就是打开它的 home 文件夹工作区，所以选 bot 和选工作区都会触发 `workspace.changed`。worker 在 `workspace.list` 里查这个工作区：`hostId` 是 `runtime:<环境 ID>` 就是配对服务器；`local`、`ssh:…` 和空值都算本机（SSH 工作区仍由本机 Orca 运行）。
+- 插件实际拿到的列表只有本机工作区。查不到时，Crew 用 `orca worktree show --worktree id:<id> --environment <环境 ID>` 逐台问配对服务器，跟随有它的那台，并记住结果。每次切换都会在 `orca plugin logs akitokunnn.crew-board` 里写一行 `[crew] workspace.changed …`。
+- 每台主机和「全部主机」的最近一次快照都存在插件自己的存储里。切换时先显示快照，再在后台刷新，不等上一台读完。
+- 对配对服务器，Crew 用 `orca … --environment <环境 ID>` 跑同样的只读查询。官方没有办法读服务器上那份 Crew 的快照（`plugin dev request` 只能找开发版插件，命令行和主机 API 都读不了另一台主机的文件），所以来自会话记录的行只在本机显示。
+
+## 权限明细
+
+Crew 以 `trusted-worker` 运行，因为它要读沙箱面板读不到的本机数据。
+
+### 命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `orca bot list`、`bot chats`、`bot work list`、`bot item list` | bot、它们的聊天、派出去的活和报告 |
+| `orca agent list`、`agent read` | 哪些会话在跑。`agent read` 只查没了动静的 worker 的最近几条记录，只留类型和状态 |
+| `orca orchestration worker-list`、`worker-show`、`brief`、`inbox` | worker 状态、模型、任务书里的 War Room 标记、报告路径。读收件箱不会改已读状态 |
+| `orca environment list`、`host name`、`worktree show`、`plugin list` | 配对服务器、机器名、工作区在哪台服务器上、Crew 自己的插件 ID |
+| `orca terminal switch`、`plugin open` | 跳转，只在你点击时用 |
+| 进程列表（Windows 用 `Get-CimInstance Win32_Process`，其他系统用 `ps`） | 只在某个外派没了动静、又没有结束记录时查：启动器还在不在 |
+
+### 文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `~/.claude/projects`、`~/.codex/sessions` | 识别最近 24 小时的外派和子代理，统计 tokens。按文件位置增量读取 |
+| `~/.codex/session_index.jsonl` | Codex 聊天标题。这里没有标题的，用首条消息的第一个标题行作短标题，没有就取第一行 |
+| `~/.claude/sessions` | 没了动静的子代理，它背后的 Claude Code 进程还在不在 |
+| 外派的任务书和日志文件 | War Room 标记、进度、结果、tokens。要认出启动器起的是哪个会话，就拿任务书的摘要和会话首条消息比对 |
+| Orca 的 `orchestration`、`bot-work`、`bot-items` 数据库文件 | 只看修改时间和大小（`stat`），用来判断该不该刷新 |
+
+### Orca 权限
+
+| 权限 | 用途 |
+| --- | --- |
+| `workspace:read`、`agent:read` | 列出工作区和 agent 活动 |
+| `workspace:write` | 打开工作区、聚焦终端、打开报告文件，只在你点击时用 |
+| `storage:own` | 存自己的快照和读取位置，下次启动立刻有内容 |
+
+Crew 不做统计，自己不发网络请求。它不运行派活命令，不改你的文件，也不改 Crew-Workflow 的技能。
+
+## 开发
+
+```sh
+npm ci
+orca plugin types .
+npx tsc -p .
+orca plugin test .
+orca plugin check .
+orca plugin validate . --json
+```
+
+`assets/` 里的图是真实面板，由 Orca 自己的组件渲染，内容全是编的。

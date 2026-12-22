@@ -1,0 +1,121 @@
+# How Crew works
+
+[中文](how-it-works.zh-CN.md) · [Back to the README](../README.md)
+
+- [Where agents come from](#where-agents-come-from)
+- [Grouping and order](#grouping-and-order)
+- [What a row shows](#what-a-row-shows)
+- [Refresh](#refresh)
+- [Following hosts](#following-hosts)
+- [Access in detail](#access-in-detail)
+- [Development](#development)
+
+## Where agents come from
+
+- **Orca bot workers**: agents your Orca bots started through Orca orchestration.
+- **Dispatched runs**: Codex, Claude Code and Gemini CLI runs started by the `dispatch` skill of [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow). Crew finds its launchers (`run_codex.py`, `run_claude.py`, `run_gemini.py`) in your Claude Code and Codex session logs.
+- **Subagents**: Claude Code's Agent tool and Codex's spawned agents. They are listed under the task that started them, including dispatched Claude Code and Codex runs, or under their chat when that chat is not a dispatched task. Running ones count as working. A Claude Code subagent that was stopped, by you or by its main session, shows as **Stopped** and counts as finished.
+- **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`).
+
+Only the last 24 hours are read and shown.
+
+## Grouping and order
+
+**In progress** has three levels:
+
+1. The machine, only in **All hosts**, this machine first.
+2. War Rooms and main sessions, side by side.
+3. The workers, dispatched runs and subagents, indented below them.
+
+Every heading shows a short count and can be folded; folded groups stay folded. Work with no known main session comes last under its machine.
+
+The order is stable: groups and rows go by start time, and only new or finished work changes it. Rows that are stuck or waiting for you go first.
+
+### War Rooms
+
+An agent belongs to a War Room when its brief contains the war's marker line, which Crew-Workflow puts first in every brief of a crew war:
+
+```text
+War: <YYYYMMDD>-<HHMM>-<slug> <name>
+```
+
+This works for Orca workers and dispatched runs, Claude Code and Codex alike. A follow-up whose brief has no such line belongs to the war of the first brief it follows up. Agents without the line are never grouped by guesswork.
+
+The session that dispatched the members, or that announced the war, is its lead. It is named inside the frame instead of getting a heading of its own. The progress bar appears from two members on and counts those that have ended, without the lead. When every member has ended, the War Room moves to **Completed**.
+
+## What a row shows
+
+- Agent, running time, status, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them.
+- Tokens, the latest progress note, and the row's subagents.
+- **Report** on finished rows. It opens the report file in Orca's editor when there is one inside an Orca workspace, opens a linked pull request in your browser, or shows the text in the panel.
+- Click the title to jump to the agent's terminal or workspace.
+
+The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.
+
+An agent whose activity Orca cannot report is never called stuck.
+
+## Refresh
+
+- Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%`; where they are not found, as on macOS and Linux, Crew reads Orca every 30 seconds instead.
+- On Windows and macOS it also watches the Claude Code and Codex session folders, so new subagents appear at once. A 30-second scan covers missed or unsupported notifications.
+- The refresh button at the top right re-reads everything in the current view: every host, the bot list, worker states and sessions. After a failed read it retries.
+- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back.
+
+## Following hosts
+
+- **Follow current host** (the default) shows the host of the workspace or bot you selected, and the title carries its name. **All hosts** shows this machine plus every paired server, and counts their workers and main sessions together.
+- Machines are named by the device name each Orca reports (`orca host name`), not by the address a server was paired under. Only when that cannot be read does Crew use the saved environment name.
+- In **All hosts** every host is read in parallel. The last snapshot shows at once; a host that is slow or offline keeps its previous data with a note and fills in when it answers.
+- A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server it is paired with. On a client paired with a server, the client's own Crew runs, not the one installed on the server.
+- Selecting a bot opens its home folder workspace, so selecting a bot and selecting a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca).
+- In practice the list a plugin gets holds only this machine's workspaces. When the id is not there, Crew asks each paired server with `orca worktree show --worktree id:<id> --environment <environment id>`, follows the one that has it and remembers the answer. Each switch writes one `[crew] workspace.changed …` line to `orca plugin logs akitokunnn.crew-board`.
+- Crew keeps the last snapshot of each host, and of **All hosts**, in its own storage. Switching shows that snapshot at once and refreshes in the background, without waiting for a read of the previous host.
+- For a paired server Crew runs the same read-only queries with `orca … --environment <environment id>`. There is no official way to read the server's own Crew snapshot (`plugin dev request` only reaches development plugins, and neither the CLI nor the host API reads files on another host), so rows that come from session logs stay local.
+
+## Access in detail
+
+Crew runs as a `trusted-worker` plugin because it reads local data that sandboxed panels cannot reach.
+
+### Commands
+
+| Command | Why |
+| --- | --- |
+| `orca bot list`, `bot chats`, `bot work list`, `bot item list` | Bots, their chats, the work they dispatched and its reports |
+| `orca agent list`, `agent read` | Which sessions are running. `agent read` checks the latest entries of a worker that has gone quiet, and keeps only their type and state |
+| `orca orchestration worker-list`, `worker-show`, `brief`, `inbox` | Worker state, model, the War Room line in a brief, and report paths. Reading the inbox does not mark anything as read |
+| `orca environment list`, `host name`, `worktree show`, `plugin list` | Paired servers, machine names, which server has a workspace, and Crew's own plugin id |
+| `orca terminal switch`, `plugin open` | Navigation, only when you click |
+| Process list (`Get-CimInstance Win32_Process` on Windows, `ps` elsewhere) | Only when a dispatched run has gone silent without a recorded end: is its launcher still running? |
+
+### Files
+
+| File | Why |
+| --- | --- |
+| `~/.claude/projects`, `~/.codex/sessions` | Recognise dispatched runs and subagents from the last 24 hours and count tokens. Read incrementally by file offset |
+| `~/.codex/session_index.jsonl` | Codex chat titles. A chat with no title there gets a short one from its first message: the first heading, or the first line |
+| `~/.claude/sessions` | Whether the Claude Code process behind a quiet subagent is still alive |
+| Brief and log files of dispatched runs | War Room line, progress, result and tokens. To tell which session a launcher started, Crew compares a digest of the brief with the session's first message |
+| Orca's `orchestration`, `bot-work` and `bot-items` database files | Change time and size only (`stat`), to know when to refresh |
+
+### Orca permissions
+
+| Permission | Why |
+| --- | --- |
+| `workspace:read`, `agent:read` | List workspaces and agent activity |
+| `workspace:write` | Open a workspace, focus a terminal or open a report file, only when you click |
+| `storage:own` | Keep its own snapshot and read positions so the panel shows up instantly on the next start |
+
+Crew has no telemetry and makes no network requests of its own. It never runs dispatch commands, never edits your files and never changes Crew-Workflow's skills.
+
+## Development
+
+```sh
+npm ci
+orca plugin types .
+npx tsc -p .
+orca plugin test .
+orca plugin check .
+orca plugin validate . --json
+```
+
+The images in `assets/` are the real panel, drawn by Orca's own components from made-up data.
