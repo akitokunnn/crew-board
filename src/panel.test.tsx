@@ -375,3 +375,11 @@ test('已完成展开默认今天，本周逐日列出，历史和当前行不�
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
+
+test('全部主机但没有配对服务器：不多出一行机器标题',async()=>{
+  const now=Date.now(),row={...fixture.rows[2],owner:'home',chat:'Pico · Home'}
+  for(const [names,shown] of [[{},false],[{h:'Studio'},true]] as [Record<string,string>,boolean][]){
+    const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row],host:{mode:'all' as const,local:'Laptop',names}})}})})
+    try{assert.equal(JSON.stringify(view.tree()).includes('Laptop'),shown)}finally{await view.unmount()}
+  }
+})

@@ -2,7 +2,7 @@ import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator,
 import { EMPTY, counts, running, mainWorking, workingTotal, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
 import { warGroups, type WarGroup } from './war'
 import { HISTORY_KEY, dateLabel, dayStart, finishedItems, historyInView, inPeriod, rowKey } from './history'
-import { SNAPSHOT_KEY } from './cache-key'
+import { ALL_SNAPSHOT_KEY, SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
 const tr=(key:Parameters<typeof t>[0])=>t(key,language(env.locale))
 // 带 key 的界面状态跨数据推送与热重载保留；首次打开仍默认折叠。
@@ -59,7 +59,7 @@ export function setup(ctx:PanelContext){
   const accept=(data:Snapshot)=>{if(ctx.signal.aborted)return;const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;updateClock(Math.max(Date.now(),data.updatedAt??0));trackRead(data);set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
-  if(read(snapshot).updatedAt===null)void storage.get(SNAPSHOT_KEY).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
+  if(read(snapshot).updatedAt===null)void storage.get(ALL_SNAPSHOT_KEY).then(value=>value??storage.get(SNAPSHOT_KEY)).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
   void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)accept({...EMPTY,error:String(e)})})
 }
 async function openRow(row:BoardRow){
@@ -168,7 +168,7 @@ export type Machine={main:number;key:string;title?:string;groups:Group[];loose:B
 // 派 war 成员的主会话就是 war 的领头，由 War Room 框代替它的小标题；它另派的非 war 活照常在它的组里。
 // showStandalone 时没派活的在跑主会话也占一组，按名字排在最后。
 export function machines(active:BoardRow[],sessions:MainSession[],showStandalone:boolean,host?:HostView):Machine[]{
-  const all=host?.mode==='all',key=(h:string|undefined,id:string)=>`${h??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
+  const all=host?.mode==='all'&&Object.keys(host.names??{}).length>0,key=(h:string|undefined,id:string)=>`${h??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
   const header=(title:string,session?:MainSession)=>({title:session?.title??(title||tr('未命名会话')),running:!!session&&mainWorking(session),...session?.status?{status:session.status}:{}})
   const list=new Map<string,Machine>(),groups=new Map<string,Group>(),leads=new Set<string>()
   const machineOf=(h?:string)=>{const k=all?h??'':'';let m=list.get(k);if(!m)list.set(k,m={main:0,key:k,title:all?(k?host?.names?.[k]??k:host?.local):undefined,groups:[],loose:[]});return m}
@@ -295,7 +295,7 @@ export default function Panel(){
       </Box>
     </Row>
     <Box direction="row" wrap gap="xs">
-      <Box grow minWidth={164}><Select label={tr("主机")} labelHidden value={data.host?.mode??'follow'} options={[{value:'follow',label:tr('跟随当前主机')},{value:'all',label:tr('全部主机')}]} onChange={value=>void setHost(value as HostMode)}/></Box>
+      <Box grow minWidth={164}><Select label={tr("主机")} labelHidden value={data.host?.mode??'all'} options={[{value:'all',label:tr('全部主机')},{value:'follow',label:tr('跟随当前主机')}]} onChange={value=>void setHost(value as HostMode)}/></Box>
       <Box grow minWidth={164}><Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/></Box>
     </Box>
     {data.error&&<Callout tone="warning" icon="warning"><Text size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text></Callout>}

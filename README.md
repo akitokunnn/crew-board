@@ -34,7 +34,7 @@
 
 - **Everyone on one screen.** Orca bot workers, Codex, Claude Code and Gemini CLI runs, and the subagents they start.
 - **Trouble comes first.** Agents that are stuck or waiting for you are highlighted and listed first.
-- **All your machines.** Switch to **All hosts** to see this computer and every paired Orca server together.
+- **All your machines.** See this computer and every paired Orca server together by default.
 - **The details that matter.** Model, reasoning effort, running time, tokens and latest progress on each row. Click a title to jump to the agent, or **Report** to read what it delivered.
 - **Read-only and private.** No telemetry, no uploads, no connections of its own.
 
@@ -72,7 +72,7 @@ A [crew war](https://github.com/akitokunnn/Crew-Workflow#four-ways-of-working) s
 
 ### Several machines
 
-By default the panel follows the machine of the workspace or bot you select. **All hosts** puts every machine under its own heading; a slow or offline one never holds up the rest.
+By default the panel shows **All hosts**, each machine under its own heading; a slow or offline one never holds up the rest. **Follow current host** shows only the machine of the workspace or bot you select.
 
 > [!NOTE]
 > Paired servers need no Crew installation. Alongside main sessions and bot workers, Crew shows subagents Orca lists and dispatched runs it can identify from commands. Truncated commands, detached runs and older servers can leave gaps. Full logs stay on the execution host.

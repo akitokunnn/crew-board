@@ -282,3 +282,30 @@ test('机器统一显示 Orca 报的设备名，不显示配对时存的 IP；�
   assert.equal(asked.filter(a => a[0] === 'host' && a[3] === 'env-studio').length, 1)
   assert.equal(asked.filter(a => a[0] === 'host' && a.length === 2).length, 1)
 })
+
+test('启动时看全部主机：先显示它上次的快照；还没读到配对列表时机器名沿用缓存', async () => {
+  let release: () => void = () => {}
+  const blocked = new Promise<void>(r => { release = r })
+  const source = {
+    view: () => ({ mode: 'all' as const, names: {}, local: 'Laptop' }), viewKey: () => 'all', setMode: () => false, follow: async () => false,
+    load: async () => { await blocked; return { rows: [], warnings: [], observedAt: Date.now() } },
+    open: async () => 'terminal' as const, openPanel: async () => {}
+  }
+  const cached = (id: string, host?: object) => JSON.parse(JSON.stringify({ rows: [row(id)], updatedAt: Date.now() - 60000, host }))
+  const names = { 'env-studio': 'Studio' }
+  for (const [storage, id, shown] of [
+    [{ 'board.snapshot.v1': cached('local-cached'), 'board.snapshot.v1:all': cached('all-cached', { mode: 'all', names, local: 'Laptop' }) }, 'all-cached', names],
+    [{ 'board.snapshot.v1': cached('local-cached', { mode: 'follow', name: 'Laptop' }) }, 'local-cached', {}]
+  ] as const) {
+    const main = createWorker(source, { files: [] })
+    const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host: mockHost({ results: { 'statusBar.update': { ok: true } }, storage }) })
+    try {
+      await new Promise(r => setTimeout(r, 40))
+      const snapshot = await worker.request('board.get')
+      assert.deepEqual(snapshot.rows.map(r => r.id), [id])
+      assert.deepEqual(snapshot.host?.names, shown)
+      assert.equal(snapshot.host?.mode, 'all')
+    } finally { await worker.deactivate() }
+  }
+  release()
+})

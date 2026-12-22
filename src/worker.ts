@@ -35,7 +35,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 手动刷新要求下一次读取不用缓存（如 bot 列表），由真正开始读的那一轮取走。
       let fresh=false
       // 每台主机（及全部模式）各存一份快照，换过去先显示它；读完时已不在看这台的结果直接丢掉。
-      // 本机沿用原来的 key：启动时总是跟随本机，面板首屏直接读它。
+      // 本机沿用原来的 key；全部主机的 key 是 ALL_SNAPSHOT_KEY，面板首屏先读它。
       const viewKey=()=>source.viewKey?.()??'',snapshotKey=(key:string)=>key?`${SNAPSHOT_KEY}:${key}`:SNAPSHOT_KEY
       const history=createHistory(orca.storage,message=>orca.log(message))
       // blank 表示当前主机还没有任何数据，允许先推快速列表。
@@ -46,14 +46,16 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const sessionEvents=new Map<string,{status:MainSession['status'];at:number}>()
       const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status])])
       const restored=(async()=>{
-        const cached=await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
+        const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(viewKey()))??await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
         void history.remember(cached?.rows.filter(r=>!running(r))??[])
         if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
       })()
       void source.prepare?.(orca).catch(()=>{})
       // 内容没变不推送、不改状态栏；面板里的时长由面板自己的分钟时钟重算。
       const publish=async(error?:string)=>{
-        snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error,host:source.view?.(),scope:viewKey()||undefined }) as Snapshot
+        // 刚启动还没读到配对主机列表时，沿用缓存里的机器名，不然标题会露出环境 ID。
+        const view=source.view?.(),host=view?.mode==='all'&&!Object.keys(view.names??{}).length&&snapshot.host?.mode==='all'?snapshot.host:view
+        snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error,host,scope:viewKey()||undefined }) as Snapshot
         const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
         const c=counts(snapshot.rows),main=snapshot.sessions?.filter(mainWorking).length??0,partial=!!snapshot.warnings?.length,ready=snapshot.updatedAt!==null
         const text=ready?barText(main,c.working,c.stuck,error||partial?'*':'',lang):`— ${tr('在干')}`
@@ -222,6 +224,9 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
     deactivate(){stopped=true;sessions?.close();for(const t of timers)clearTimeout(t);timers.clear()}
   }
 }
-const worker=createWorker(createHostsSource())
+const hosts=createHostsSource()
+// 默认看全部主机（没有配对时就是本机）。
+hosts.setMode('all')
+const worker=createWorker(hosts)
 export default worker.activate
 export const deactivate=worker.deactivate

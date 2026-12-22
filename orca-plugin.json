@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "crew-board",
   "name": "Crew",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "See every agent you dispatched on one board: Orca bot workers on this machine and your paired servers, plus Codex, Claude Code and Gemini CLI runs and subagents that Orca exposes remotely or Crew finds locally. Status, model, tokens and reports at a glance, and each crew war in its own War Room. Read-only, nothing is uploaded. / 派出去的 agent 一屏看全：本机和配对服务器上的 Orca bot worker，以及本机记录或配对服务器能识别的 Codex、Claude Code、Gemini CLI 外派和子代理。状态、模型、tokens、报告一眼可见，每场 crew war 单独成组。只读，不上传。",
   "author": { "name": "akitokunnn", "url": "https://github.com/akitokunnn" },
   "repository": "https://github.com/akitokunnn/crew-board",

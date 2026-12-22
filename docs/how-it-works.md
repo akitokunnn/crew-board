@@ -25,7 +25,7 @@ Expand **Completed** for today. **This week** groups results by day starting Mon
 
 **In progress** has three levels:
 
-1. The machine, only in **All hosts**, this machine first.
+1. The machine, only in **All hosts** with a paired server, this machine first.
 2. War Rooms and main sessions, side by side.
 3. The workers, dispatched runs and subagents, indented below them.
 
@@ -65,7 +65,7 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 
 ## Following hosts
 
-- **Follow current host** (the default) shows the host of the workspace or bot you selected, and the title carries its name. **All hosts** shows this machine plus every paired server, and counts their workers and main sessions together.
+- **All hosts** (the default) shows this machine plus every paired server, and counts their workers and main sessions together, in the status bar too. **Follow current host** shows only the host of the workspace or bot you selected, and the title carries its name. It returns to **All hosts** when Orca restarts.
 - Machines are named by the device name each Orca reports (`orca host name`), not by the address a server was paired under. Only when that cannot be read does Crew use the saved environment name.
 - In **All hosts** every host is read in parallel. The last snapshot shows at once; a host that is slow or offline keeps its previous data with a note and fills in when it answers.
 - A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server it is paired with. On a client paired with a server, the client's own Crew runs, not the one installed on the server.
