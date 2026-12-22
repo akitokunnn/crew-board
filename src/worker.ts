@@ -11,8 +11,9 @@ import { EMPTY, counts, activeStatus, mainWorking, workingTotal, running, visibl
 import { language, t, setLanguage, type Language } from './i18n'
 import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
 
-// Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们的 -wal 当「该刷新了」的提示，不读内容。
-export const orcaDataFiles=(dir=join(process.env.APPDATA??'','orca'))=>['orchestration.db-wal','bot-work.sqlite-wal','bot-items.sqlite-wal'].map(f=>join(dir,f))
+// Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们当「该刷新了」的提示，不读内容。
+// macOS 上 bot 的两个库平时没有 -wal，写入直接落在主文件，所以两种都看。
+export const orcaDataFiles=(dir=process.platform==='darwin'?join(homedir(),'Library','Application Support','orca'):join(process.env.APPDATA??'','orca'))=>['orchestration.db-wal','bot-work.sqlite-wal','bot-items.sqlite-wal',...process.platform==='darwin'?['bot-work.sqlite','bot-items.sqlite']:[]].map(f=>join(dir,f))
 const fileSignature=async(files:string[])=>(await Promise.all(files.map(f=>stat(f).then(s=>`${s.mtimeMs}/${s.size}`,()=>'')))).join('|')
 // 状态栏「主会话 + 派出去的 在干」；只有一类时只写总数（总数总是对的），细分看悬停；卡住为 0 不写。
 export function barText(main:number,working:number,stuck:number,mark:string,lang:Language){

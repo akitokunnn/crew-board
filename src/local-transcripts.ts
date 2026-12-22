@@ -83,6 +83,9 @@ export function watchSessions(home:string,refresh:(paths:string[])=>void){
   const handles=new Map<string,FSWatcher>()
   let timer:ReturnType<typeof setTimeout>|undefined
   const changes=new Set<string>()
+  // macOS 会把新文件的连续追加也报成 rename，同一个会话文件只认第一次。
+  const created=new Set<string>()
+  const isNew=(path:string)=>{if(process.platform!=='darwin')return true;if(created.has(path))return false;created.add(path);return true}
   const schedule=(path:string)=>{
     changes.add(path.replace(/\.meta\.json$/i,'.jsonl'))
     timer??=setTimeout(()=>{timer=undefined;const paths=[...changes];changes.clear();refresh(paths)},100)
@@ -97,7 +100,7 @@ export function watchSessions(home:string,refresh:(paths:string[])=>void){
         const handle=watch(root,{recursive:true,persistent:false},(event,name)=>{
           if(!name)return
           if(/(?:^|[/\\])subagents[/\\]agent-[^/\\]+\.meta\.json$/i.test(name)||
-             event==='rename'&&/(?:^|[/\\])(?:subagents[/\\]agent-|rollout-)[^/\\]+\.jsonl$/i.test(name))schedule(join(root,name))
+             event==='rename'&&/(?:^|[/\\])(?:subagents[/\\]agent-|rollout-)[^/\\]+\.jsonl$/i.test(name)&&isNew(join(root,name)))schedule(join(root,name))
         })
         handle.on('error',()=>{handle.close();handles.delete(root)})
         handles.set(root,handle)

@@ -280,7 +280,8 @@ test('新建子代理文件唤醒本地刷新，普通追加不连续唤醒，�
     for(const f of [join(dir,'agent-x.jsonl'),join(codex,'rollout-x.jsonl')]){
       calls.length=0;await writeFile(f,'{}\n');await wait(450)
       assert.deepEqual(calls,[false])
-      await appendFile(f,'{}\n');await wait(200);assert.equal(calls.length,1)
+      for(let i=0;i<3;i++){await appendFile(f,'{}\n');await wait(200)}
+      assert.equal(calls.length,1)
     }
   }finally{await w.deactivate();await rm(home,{recursive:true,force:true})}
 })
