@@ -91,6 +91,8 @@ const copy = {
   "领头": "Lead",
   "领头：": "Lead: ",
   "{} 个 agent": "{} agents",
+  "{} 条": "{} tasks",
+  "{} 个聊天": "{} chats",
   " 不可达：": " unreachable: ",
   "跟随当前主机": "Follow current host",
   "全部主机": "All hosts",

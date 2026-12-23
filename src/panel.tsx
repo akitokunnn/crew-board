@@ -204,6 +204,21 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
   return [...list.values()].sort((a,b)=>rank(a.key)-rank(b.key))
 }
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
+// 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
+function Header({title,open,hidden,main,working,stuck,waiting}:{title:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
+  return <Row align="center" gap="xs">
+    <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
+    <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
+    <Box direction="row" shrink={false} align="center" gap="xs">
+      {open===false&&<Text muted size="xs">{hidden}</Text>}
+      {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
+      {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
+      {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
+    </Box>
+  </Row>
+}
+const hiddenRows=(n:number)=>tr('{} 条').replace('{}',String(n))
+const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?tr('{} 个聊天').replace('{}',String(n)):hiddenRows(lanes.flatMap(laneRows).length)}
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
@@ -212,50 +227,33 @@ function GroupView({group}:{group:Group}){
   const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
-      <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'agent':'branch'} onPress={group.rows.length?toggle:undefined}>
-        <Row align="center" gap="xs">
-          <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
-          <Box direction="row" shrink={false} align="center" gap="xs">
-            {group.status==='waiting-person'&&<Badge tone="warning">{tr('等你回复')}</Badge>}
-            {working>0?<Badge tone="success">{working} {tr('在干')}</Badge>:group.running&&!group.war&&<Badge tone="success">{tr('在干')}</Badge>}
-            {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
-            {group.rows.length>0&&<Text muted size="sm">{open?'▾':'▸'}</Text>}
-          </Box>
-        </Row>
+      <List><ListItem key={`group:${group.key}`} onPress={group.rows.length?toggle:undefined}>
+        <Header title={group.war?'War Room':group.title} open={group.rows.length?open:undefined} hidden={hiddenRows(group.rows.length)} main={group.running&&!group.war?1:0} working={working} stuck={stuck} waiting={group.status==='waiting-person'}/>
       </ListItem></List>
     </Box>
     {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
       {members.length>=2&&<Progress label={`${tr('已结束')} ${ended} / ${members.length}`} value={100*ended/members.length}/>}
       {open&&group.lead&&<Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:group.lead.status==='idle'?` · ${tr('空闲')}`:group.lead.status==='waiting-person'?` · ${tr('等你回复')}`:''}`}</Text>}</Box>}
-    {open&&group.rows.length>0&&<Box paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
-      {group.rows.map(row=><TaskRow key={rowKey(row)} row={row}/>)}
+    {open&&group.rows.length>0&&<Box direction="row" align="stretch" paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
+      {!group.war&&<Box width={14} shrink={false} align="center"><Box width={2} grow background="neutral"/></Box>}
+      <Box grow minWidth={0} gap="xs">{group.rows.map(row=><TaskRow key={rowKey(row)} row={row}/>)}</Box>
     </Box>}
   </Box>
 }
-function Counts({main,working,stuck,open}:{main:number;working:number;stuck:number;open:boolean}){
-  return <Box direction="row" shrink={false} align="center" gap="xs">
-    {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
-    {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
-    <Text muted size="sm">{open?'▾':'▸'}</Text>
-  </Box>
-}
 const laneRows=(lane:Lane)=>[...lane.groups.flatMap(g=>g.rows),...lane.loose]
+const laneWaiting=(lane:Lane)=>lane.groups.some(g=>g.status==='waiting-person'||g.lead?.status==='waiting-person')||laneRows(lane).some(r=>r.status==='waiting-person')
 function LaneView({lane}:{lane:Lane}){
   const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
   // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
-  const waiting=!open&&(lane.groups.some(g=>g.status==='waiting-person'||g.lead?.status==='waiting-person')||laneRows(lane).some(r=>r.status==='waiting-person'))
+  const waiting=!open&&laneWaiting(lane)
   const body=open&&<>
     {lane.groups.map(g=><GroupView key={g.key} group={g}/>)}
     {lane.loose.length>0&&<PageRows rows={lane.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[lane.key]:p})}/>}
   </>
   if(!lane.title)return <Stack gap="sm">{body}</Stack>
   return <Box border radius="md" gap="none">
-    <List><ListItem key={lane.key} icon="bot" onPress={()=>toggleCollapsed(lane.key,open)}>
-      <Row align="center" gap="xs">
-        <Box grow minWidth={0}><Text weight="semibold" size="sm" truncate>{lane.title}</Text></Box>
-        {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
-        <Counts main={lane.main} {...counts(laneRows(lane))} open={open}/>
-      </Row>
+    <List><ListItem key={lane.key} onPress={()=>toggleCollapsed(lane.key,open)}>
+      <Header title={lane.title} open={open} hidden={hiddenChats([lane])} main={lane.main} {...counts(laneRows(lane))} waiting={waiting}/>
     </ListItem></List>
     {open&&<Box paddingX="sm" paddingY="xs" gap="xs">{body}</Box>}
   </Box>
@@ -263,11 +261,8 @@ function LaneView({lane}:{lane:Lane}){
 function MachineView({machine}:{machine:Machine}){
   const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
-    {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} icon="terminal" onPress={()=>toggleCollapsed(key,open)}>
-      <Row align="center" gap="xs">
-        <Box grow minWidth={0}><Text weight="semibold" size="sm" truncate>{machine.title}</Text></Box>
-        <Counts main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} open={open}/>
-      </Row>
+    {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} onPress={()=>toggleCollapsed(key,open)}>
+      <Header title={machine.title} open={open} hidden={hiddenChats(machine.lanes)} main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} waiting={!open&&machine.lanes.some(laneWaiting)}/>
     </ListItem></List></Box>}
     {open&&machine.lanes.map(l=><LaneView key={l.key} lane={l}/>)}
   </Stack>
