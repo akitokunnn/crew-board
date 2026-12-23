@@ -108,7 +108,8 @@ export function createHostsSource(make = (environment: string) => environment ==
       if (hooked) continue
       void settle(environment).then(() => { const late = lateOf.get(environment); lateOf.delete(environment); if (mode === 'all') return late?.() }).catch(() => {})
     }
-    return merge(list, warnings.concat(slow.map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
+    // 有上一次结果就不提示：配对主机每轮都要几秒，提示会一直挂着。
+    return merge(list, warnings.concat(slow.filter(e => !latest.has(e)).map(e => `${nameOf(e)}${t(' 读取较慢，稍后补上')}`)))
   }
   return {
     view: () => mode === 'all' ? { mode, names: Object.fromEntries([...names.keys()].map(e => [e, nameOf(e)])), local: nameOf(LOCAL) } : { mode, name: nameOf(current) },

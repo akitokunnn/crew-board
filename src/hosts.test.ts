@@ -220,12 +220,30 @@ test('全部主机：慢主机不拖住本机结果，先用它上一次的数�
   const started = Date.now(), first = await source.load(orca, undefined, options)
   assert.ok(Date.now() - started < 1000)
   assert.deepEqual(first.rows.map(r => r.id), ['local-now', 'slow-old'])
-  assert.ok(first.warnings.some(w => w.startsWith('Slow') && w.includes('稍后补上')))
+  assert.deepEqual(first.warnings, [])
   assert.deepEqual(first.sessions?.map(s => [s.id, s.host]), [['local-chat', undefined], ['slow-chat', 'slow']])
   await source.load(orca, undefined, options)
   assert.equal(slowReads, 2)
   release(); await new Promise(r => setTimeout(r, 10))
   assert.deepEqual(late, [['local-now', 'slow-new']])
+})
+
+test('全部主机：慢主机一次都没读到时才提示稍后补上，读完提示消失', async () => {
+  let release: () => void = () => {}
+  const make = (environment: string): Source => ({
+    load: async () => {
+      if (environment === 'slow') await new Promise<void>(r => { release = r })
+      return { rows: [row(environment)], warnings: [], observedAt: Date.now() }
+    },
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  source.setMode('all')
+  const late: string[][] = []
+  const first = await source.load(orca, undefined, { late: async r => { late.push(r.warnings) } })
+  assert.deepEqual(first.warnings, ['Slow 读取较慢，稍后补上'])
+  release(); await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(late, [[]])
 })
 
 test('全部主机：慢主机读完时补推给最新一轮，来回切过模式也不丢', async () => {
