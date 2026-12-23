@@ -212,7 +212,7 @@ test('全部主机：慢主机不拖住本机结果，先用它上一次的数�
     },
     open: async () => 'workspace', openPanel: async () => {}
   })
-  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30, 0)
   source.setMode('all')
   assert.deepEqual((await source.load(orca)).rows.map(r => r.id), ['local-now', 'slow-old'])
   slowValue = 'new'
@@ -228,6 +228,21 @@ test('全部主机：慢主机不拖住本机结果，先用它上一次的数�
   assert.deepEqual(late, [['local-now', 'slow-new']])
 })
 
+test('全部主机：配对主机隔一段时间才重读，期间用上次结果；手动刷新立即重读', async () => {
+  const reads: string[] = []
+  const make = (environment: string): Source => ({
+    load: async () => { reads.push(environment); return { rows: [row(environment)], warnings: [], observedAt: Date.now() } },
+    open: async () => 'workspace', openPanel: async () => {}
+  })
+  const source = createHostsSource(make, environments, 'Laptop', 30, 60000), count = (id: string) => reads.filter(r => r === id).length
+  source.setMode('all')
+  await source.load(orca)
+  assert.deepEqual((await source.load(orca)).rows.map(r => r.id), ['local', 'env-studio'])
+  assert.deepEqual([count('local'), count('env-studio')], [2, 1])
+  await source.load(orca, undefined, { fresh: true })
+  assert.deepEqual([count('local'), count('env-studio')], [3, 2])
+})
+
 test('全部主机：慢主机一次都没读到时才提示稍后补上，读完提示消失', async () => {
   let release: () => void = () => {}
   const make = (environment: string): Source => ({
@@ -237,7 +252,7 @@ test('全部主机：慢主机一次都没读到时才提示稍后补上，读�
     },
     open: async () => 'workspace', openPanel: async () => {}
   })
-  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30, 0)
   source.setMode('all')
   const late: string[][] = []
   const first = await source.load(orca, undefined, { late: async r => { late.push(r.warnings) } })
@@ -255,7 +270,7 @@ test('全部主机：慢主机读完时补推给最新一轮，来回切过模�
     },
     open: async () => 'workspace', openPanel: async () => {}
   })
-  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30)
+  const source = createHostsSource(make, (async () => ({ environments: [{ id: 'slow', name: 'Slow' }] })) as typeof cli, 'Laptop', 30, 0)
   source.setMode('all')
   await source.load(orca)
   const old: string[][] = [], fresh: string[][] = []

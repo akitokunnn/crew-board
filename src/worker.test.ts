@@ -240,7 +240,7 @@ test('数据文件变了约一秒内跑 Orca 读取；没变化只读本机；�
   const dir=await mkdtemp(join(tmpdir(),'board-wal-')),file=join(dir,'orchestration.db-wal');await writeFile(file,'a')
   const loads:boolean[]=[];let title='第一版'
   const source={load:async(_o:OrcaWorkerApi,_c:unknown,opt?:{core?:boolean})=>{loads.push(opt?.core!==false);return {rows:[{...fixture.rows[4],title,report:{subject:'交付',body:'很长的正文'}}],warnings:[],observedAt:Date.now()}},open:async()=> 'terminal' as const,openPanel:async()=>{}}
-  const main=createWorker(source,{files:[file],watchMs:20,debounceMs:30,localMs:150,fallbackMs:60000,saveMs:0}),host=mockHost({results:{'statusBar.update':{ok:true}}})
+  const main=createWorker(source,{files:[file],watchMs:20,debounceMs:30,recheckMs:0,localMs:150,fallbackMs:60000,saveMs:0}),host=mockHost({results:{'statusBar.update':{ok:true}}})
   const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
   const wait=async(ok:()=>boolean|Promise<boolean>,ms=2000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await ok())return;await new Promise(r=>setTimeout(r,10))}assert.fail('超时')}
   try{
@@ -265,6 +265,26 @@ test('已成功读过的历史详情缺结束时间也不定期重查',async()=>
   const source=createSource(readerOf(state),()=>state.now,{load:async(_n,_w,r)=>r}),api=fakeOrca()
   await source.load(api);state.calls=[];state.now+=660000;await source.load(api)
   assert.equal(state.calls.filter(a=>a[1]==='worker-show').length,0)
+})
+test('24 小时前完成的派活读过一次详情后不再重读；某个 bot 暂时读不到也不丢已读的详情',async()=>{
+  const state={now:Date.now(),calls:[] as string[][],detail:{dispatch:{completedAt:new Date(Date.now()-3*DAY).toISOString()}},works:Array.from({length:20},(_,i)=>({id:String(i),dispatchId:'ctx_'+i,title:'t',agent:'codex',state:'completed',startedAt:Date.now()-4*DAY}))}
+  let offline=false;const read=readerOf(state)
+  const source=createSource((async(...args:string[])=>{if(offline&&args[1]==='work')throw new Error('timeout');return read(...args)}) as typeof cli,()=>state.now,{load:async(_n,_w,r)=>r}),api=fakeOrca()
+  const reads=async()=>{state.calls=[];state.now+=30000;await source.load(api);return state.calls.filter(a=>a[1]==='worker-show').length}
+  assert.equal(await reads(),20)
+  assert.deepEqual([await reads(),await reads(),await reads()],[0,0,0])
+  offline=true;await reads();offline=false
+  assert.deepEqual([await reads(),await reads()],[0,0])
+})
+test('数据文件不停地变时，两次 Orca 读取至少隔 recheckMs',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'board-gap-')),file=join(dir,'orchestration.db-wal');await writeFile(file,'a')
+  let loads=0
+  const main=createWorker({load:async(_o,_c,opt)=>{if(opt?.core)loads++;return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=>'terminal',openPanel:async()=>{}},{files:[file],watchMs:10,debounceMs:5,recheckMs:400,localMs:60000})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  try{
+    const end=Date.now()+1000;for(let i=0;Date.now()<end;i++){await writeFile(file,'x'.repeat(i%50+1));await new Promise(r=>setTimeout(r,20))}
+    assert.ok(loads>=2&&loads<=4,`${loads}`)
+  }finally{await worker.deactivate();await rm(dir,{recursive:true,force:true})}
 })
 test('新建子代理文件唤醒本地刷新，普通追加不连续唤醒，停用释放监听',async()=>{
   if(process.platform!=='win32'&&process.platform!=='darwin')return

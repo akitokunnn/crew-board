@@ -23,7 +23,7 @@ export function barText(main:number,working:number,stuck:number,mark:string,lang
 export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number;recheckMs?:number}
 
 export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOptions={}){
-  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000,recheckMs=5000}=options
+  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000,recheckMs=10000}=options
   let sessions:ReturnType<typeof watchSessions>|undefined
   const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
   const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
@@ -151,7 +151,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         if(stopped)return
         // 一个文件都 stat 不到就退回每轮都跑 CLI 的定时轮询。
         watching=sig.replace(/\|/g,'')!==''
-        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(true)},debounceMs)}
+        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(true)},Math.max(debounceMs,lastCoreAt+recheckMs-Date.now()))}
         lastSig=sig;later(()=>void watch(),watchMs)
       }
       // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。

@@ -19,8 +19,10 @@ const remoteSource = (environment: string) => createSource(cliOn(environment), D
 
 // 全部模式下本机读完后，最多再等远程主机这么久；没读完的先用它上一次的结果，读完再补推。
 const GRACE = 500
+// 全部模式下配对主机至少隔这么久才重读（手动刷新除外）：本机数据一变就会来一轮，不能每次都把别的电脑也查一遍。
+const REMOTE_GAP = 25000
 
-export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname(), graceMs = GRACE): HostsSource {
+export function createHostsSource(make = (environment: string) => environment === LOCAL ? createSource() : remoteSource(environment), readCli: typeof cli = cliOn(), localName = hostname(), graceMs = GRACE, remoteGapMs = REMOTE_GAP): HostsSource {
   let focus=0
   const sources = new Map<string, Source>()
   const sourceOf = (environment: string) => { let source = sources.get(environment); if (!source) sources.set(environment, source = make(environment)); return source }
@@ -77,7 +79,7 @@ export function createHostsSource(make = (environment: string) => environment ==
   }
   // 全部模式：每台主机最近一次结果；远程正在读的那一轮（慢主机不叠加新一轮）。
   // lateOf：慢主机读完时补推给哪一轮；每轮都换成自己的，切过模式后旧一轮的补推会被 worker 丢掉。
-  const latest = new Map<string, SourceResult>(), inflight = new Map<string, Promise<SourceResult>>(), lateOf = new Map<string, () => Promise<void> | undefined>()
+  const readAt = new Map<string, number>(), latest = new Map<string, SourceResult>(), inflight = new Map<string, Promise<SourceResult>>(), lateOf = new Map<string, () => Promise<void> | undefined>()
   const merge = (list: string[], warnings: string[]): SourceResult => {
     const results = list.map(e => latest.get(e)).filter(r => r !== undefined)
     return { rows: results.flatMap(r => r.rows), sessions: results.flatMap(r => r.sessions ?? []), warnings: warnings.concat(results.flatMap(r => r.warnings)), observedAt: Math.min(Date.now(), ...results.map(r => r.observedAt)) }
@@ -88,11 +90,13 @@ export function createHostsSource(make = (environment: string) => environment ==
     const settle = (environment: string) => {
       const running = environment === LOCAL ? undefined : inflight.get(environment)
       if (running) return running
+      const last = environment === LOCAL || options?.fresh ? undefined : latest.get(environment)
+      if (last && Date.now() - readAt.get(environment)! < remoteGapMs) return Promise.resolve(last)
       // 本机的快速列表先合上其他主机上一次的结果推出去。
       const first = environment === LOCAL && onCore ? (data: SourceResult) => { latest.set(LOCAL, data); return onCore(merge(list, warnings)) } : undefined
       const run = readOne(orca, environment, first, options)
         .catch(e => ({ rows: [], warnings: [`${nameOf(environment)}${t(' 不可达：')}${e instanceof Error ? e.message : String(e)}`], observedAt: Date.now() }))
-        .then(result => { latest.set(environment, result); return result })
+        .then(result => { latest.set(environment, result); readAt.set(environment, Date.now()); return result })
         .finally(() => { if (inflight.get(environment) === run) inflight.delete(environment) })
       if (environment !== LOCAL) inflight.set(environment, run)
       return run

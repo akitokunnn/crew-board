@@ -58,7 +58,7 @@ Orca worker 和外派都认，Claude Code 和 Codex 都算。续派的任务书�
 
 ## 刷新
 
-- Crew 盯着 Orca 的数据文件，有变化才重读 Orca，不一直轮询命令行。最多隔 3 分钟完整读一次。这些文件在 `%APPDATA%/orca`（Windows）或 `~/Library/Application Support/orca`（macOS）下找；找不到时（如 Linux）改为每 30 秒读一次 Orca。
+- Crew 盯着 Orca 的数据文件，有变化才重读 Orca，不一直轮询命令行。两次读取至少隔 10 秒；看**全部主机**时，每台配对电脑大约最多 25 秒读一次。最多隔 3 分钟完整读一次。这些文件在 `%APPDATA%/orca`（Windows）或 `~/Library/Application Support/orca`（macOS）下找；找不到时（如 Linux）改为每 30 秒读一次 Orca。
 - Windows 和 macOS 上还会监听 Claude Code 和 Codex 的会话目录，新子代理马上出现。漏掉事件或系统不支持时，靠每 30 秒一次的扫描补上。
 - 右上角的刷新按钮把当前视图全部重读一遍：所有主机、bot 列表、worker 状态和会话。读取失败后点它就是重试。
 - `orca bot list` 报有 bot 主机不可达时，警告会写出是哪台，并且每轮都重读 bot 列表，主机恢复后下一次刷新警告就消失。

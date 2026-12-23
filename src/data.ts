@@ -178,7 +178,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 有 bot 主机不可达时每轮都完整重读，主机恢复后下一轮就去掉警告、补上它的数据。
       if(options?.core===false&&lastCore&&!botCache?.unreachable?.length)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
       const now=clock(),warnings:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
-      let guardBudget=3
+      let guardBudget=3,partial=false
       const botsPromise=(async()=>{
         if(!botCache||now-botAt>=CACHE||options?.fresh||botCache.unreachable?.length){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache)throw e;warnings.push(t('bot 列表读取失败，使用上次发现的 bot'))}}
         const unreachable=botCache?.unreachable??[]
@@ -204,6 +204,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
               if(link.latest)linked.set(link.latest,{item,link});if(!link.latest||!existing.has(link.latest))linked.set(link.ref,{item,link})
             }
             const doneAt=(x:Work)=>linked.get(x.dispatchId)?.link.settledAt??date(details.get(x.dispatchId)?.value?.dispatch?.completedAt)??completion.get(x.dispatchId)
+            // 超过 24 小时的不显示，但详情要留着：靠它的结束时间才知道不用再读，删了下一轮又会逐条重读。
+            for(const x of w.items)if(details.has(x.dispatchId))seen.add(x.dispatchId)
             const active=w.items.filter(x=>!isSettled(x.state)),recent=w.items.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
             const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)warnings.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
@@ -220,7 +222,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
               }
             }
             contexts.push({bot,candidates,linked,chatByTitle})
-          }catch{warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
+          }catch{partial=true;warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
         }
         return contexts
       })()
@@ -332,8 +334,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const war=isSettled(w.state)?wars.get(w.dispatchId):await warOfDispatch(w.dispatchId)
         rows.push(inWar(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminal,activityAt,completion.get(w.dispatchId),config)),chatByTitle,w,association?.item),war))
       }
-      for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
-      for(const id of wars.keys())if(!seen.has(id))wars.delete(id)
+      // 有 bot 没读到时不清理：它的派活只是这一轮没看见。
+      if(!partial){
+        for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
+        for(const id of wars.keys())if(!seen.has(id))wars.delete(id)
+      }
       await persistCore(orca)
       const enriched=local?rows:remoteChildren(rows,panes)
       const sessions=await mainSessions(enriched,true)

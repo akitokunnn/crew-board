@@ -58,7 +58,7 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 
 ## Refresh
 
-- Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%/orca` on Windows and `~/Library/Application Support/orca` on macOS; where they are not found, as on Linux, Crew reads Orca every 30 seconds instead.
+- Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. These reads are at least 10 seconds apart, and in **All hosts** each paired computer is read at most about every 25 seconds. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%/orca` on Windows and `~/Library/Application Support/orca` on macOS; where they are not found, as on Linux, Crew reads Orca every 30 seconds instead.
 - On Windows and macOS it also watches the Claude Code and Codex session folders, so new subagents appear at once. A 30-second scan covers missed or unsupported notifications.
 - The refresh button at the top right re-reads everything in the current view: every host, the bot list, worker states and sessions. After a failed read it retries.
 - While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back.
