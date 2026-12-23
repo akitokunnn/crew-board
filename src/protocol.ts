@@ -23,9 +23,11 @@ export type BoardRow = {
   host?: string;
   /** 派出这条活的主会话（Orca 会话 ID，来自事项所在的聊天）。 */
   owner?: string;
+  /** 派出这条活的 bot 名；bot 之外的会话派的没有。 */
+  bot?: string;
 }
 /** 主会话（仅派活还在时保留空闲的主会话）：bot 的聊天（Home、主题聊天）和主人直接开的 agent 会话，不含派出去的 worker。 */
-export type MainSession = { status?: 'working'|'idle'|'waiting-person'; id: string; title: string; paneKey?: string; host?: string }
+export type MainSession = { status?: 'working'|'idle'|'waiting-person'; id: string; title: string; paneKey?: string; host?: string; /** 这个聊天属于哪个 bot；自己直接开的会话没有。 */ bot?: string }
 /** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
 export type HostMode = 'follow' | 'all'
 /** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */

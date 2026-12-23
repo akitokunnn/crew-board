@@ -163,25 +163,25 @@ test('进行中按主会话分组：在跑的带 ● 和计数，停了的保留
   const a={...base,id:'a',title:'迁移源码版',owner:'topic',chat:'Pico · 迁移'},b={...base,id:'b',title:'清理缓存',owner:'topic',chat:'Pico · 迁移'}
   const c={...base,id:'c',title:'复核后收尾',owner:'gone',chat:'Atlas · 测试代码隔离'},d={...base,id:'d',title:'外派任务',agent:'dispatch·codex'}
   const sessions=[{id:'topic',title:'Pico · 迁移'},{id:'home',title:'Pico · Home'}]
-  const [m]=panel.machines([a,c,b,d],sessions,true)
-  assert.equal(m.title,undefined,'跟随当前主机时不写机器一级')
+  const [{title,lanes:[m]}]=panel.machines([a,c,b,d],sessions,true)
+  assert.equal(title,undefined,'跟随当前主机时不写机器一级')
   assert.deepEqual(m.groups.map(g=>[g.title,g.running,g.rows.map(r=>r.id)]),[['Pico · 迁移',true,['a','b']],['Atlas · 测试代码隔离',false,['c']],['Pico · Home',true,[]]])
   assert.deepEqual(m.loose.map(r=>r.id),['d'])
   // 筛了聊天时，没派活的主会话不占组。
-  assert.equal(panel.machines([a],sessions,false)[0].groups.length,1)
+  assert.equal(panel.machines([a],sessions,false)[0].lanes[0].groups.length,1)
   const host=mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[a,b,c,d],sessions})}}),view=await mount(panel,{host,locale:'zh-CN'})
   try{
-    assert.ok(groupBox(view,'bot','Pico · 迁移','2 在干'));assert.ok(groupBox(view,'bot','Pico · Home','在干'));assert.ok(groupBox(view,'branch','Atlas · 测试代码隔离','1 在干'))
+    assert.ok(groupBox(view,'agent','Pico · 迁移','2 在干'));assert.ok(groupBox(view,'agent','Pico · Home','在干'));assert.ok(groupBox(view,'branch','Atlas · 测试代码隔离','1 在干'))
     assert.ok(view.find({text:'迁移源码版'}));assert.ok(view.find({text:'外派任务'}));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
     // 组能收起，收起后只剩标题行；刷新后仍是收起的。
-    await view.press(groupBox(view,'bot','Pico · 迁移','2 在干')!)
-    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(groupBox(view,'bot','Pico · 迁移','2 在干'))
+    await view.press(groupBox(view,'agent','Pico · 迁移','2 在干')!)
+    assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(groupBox(view,'agent','Pico · 迁移','2 在干'))
     await view.post('board.changed',{updatedAt:now+1,rows:[a,b,c,d],sessions})
     assert.equal(view.find({text:'迁移源码版'}),null);assert.ok(view.find({text:'复核后收尾'}))
-    await view.press(groupBox(view,'bot','Pico · 迁移','2 在干')!);assert.ok(view.find({text:'迁移源码版'}))
+    await view.press(groupBox(view,'agent','Pico · 迁移','2 在干')!);assert.ok(view.find({text:'迁移源码版'}))
     // 只有在跑的主会话、没有派活时也不显示「没有在跑」。
     await view.post('board.changed',{updatedAt:now+2,rows:[],sessions:[sessions[1]]})
-    assert.ok(groupBox(view,'bot','Pico · Home','在干'));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
+    assert.ok(groupBox(view,'agent','Pico · Home','在干'));assert.equal(view.find({text:'现在没有在跑的子代理或派活。'}),null)
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
@@ -190,13 +190,37 @@ test('全部主机：每台机器一个一级标题，本机在前写机器名�
   const remote={...base,id:'r',title:'远程的活',host:'env',owner:'lead',chat:'Bot · 主轴',startedAt:now-9000},local={...base,id:'l',title:'本机的活',owner:'home',chat:'Pico · Home',startedAt:now-1000}
   const loose={...base,id:'x',title:'远程没归属',host:'env',startedAt:now-5000}
   const ms=panel.machines(visibleRows([remote,local,loose],now,false),[{id:'home',title:'Pico · Home'}],true,view_)
-  assert.deepEqual(ms.map(m=>[m.title,m.groups.map(g=>g.title),m.loose.map(r=>r.id)]),[['Laptop',['Pico · Home'],[]],['Studio',['Bot · 主轴'],['x']]])
+  assert.deepEqual(ms.map(({title,lanes:[l]})=>[title,l.groups.map(g=>g.title),l.loose.map(r=>r.id)]),[['Laptop',['Pico · Home'],[]],['Studio',['Bot · 主轴'],['x']]])
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[remote,local,loose],sessions:[{id:'home',title:'Pico · Home'}],host:view_})}}),locale:'zh-CN'})
   try{assert.ok(view.find({text:'Laptop'}));assert.ok(view.find({text:'Studio'}));assert.ok(groupBox(view,'branch','Bot · 主轴','1 在干'));assert.ok(view.find({text:'远程没归属'}));assert.deepEqual(view.errors,[])}finally{await view.unmount()}
 })
+test('机器 → bot → 聊天三级：同一个 bot 的聊天收在一起，不和别的 bot 穿插，标题不重复 bot 名',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],view_={mode:'all' as const,names:{env:'Studio'},local:'Laptop'}
+  const work=(id:string,bot:string|undefined,chat:string,startedAt:number,extra:object={})=>({...base,id,title:`活 ${id}`,host:'env',...bot?{bot}:{},...chat?{owner:`${bot}-${chat}`}:{},chat:bot?`${bot} · ${chat}`:chat,startedAt,...extra})
+  const war={id:'w1',name:'第一批'}
+  // 开始时间故意让两个 bot 交错；e 没有认出聊天，但知道是 Pico 派的；mine 是自己开的会话派的，开始得最早。
+  const rows=[work('mine',undefined,'自己开的会话',now-9500),work('a','Pico','迁移',now-9000),work('b','Atlas','主轴',now-8000),work('c','Pico','Home',now-7000),work('d','Atlas','主轴',now-6000,{war}),work('e','Pico','',now-5000)]
+  const sessions=[{id:'Atlas-Home',title:'Atlas · Home',host:'env',bot:'Atlas'},{id:'Pico-Home',title:'Pico · Home',host:'env',bot:'Pico',status:'waiting-person' as const},{id:'local',title:'Pico · Home',bot:'Pico'}]
+  const ms=panel.machines(visibleRows(rows,now,false),sessions,true,view_)
+  assert.deepEqual(ms.map(m=>[m.title,m.lanes.map(l=>[l.title,l.groups.map(g=>[g.title,g.rows.map(r=>r.id)]),l.loose.map(r=>r.id),l.main])]),[
+    ['Laptop',[['Pico',[['Home',[]]],[],1]]],
+    ['Studio',[['Pico',[['迁移',['a']],['Home',['c']]],['e'],0],['Atlas',[['主轴',['b']],['War Room · 第一批',['d']],['Home',[]]],[],1],[undefined,[['自己开的会话',['mine']]],[],0]]]])
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions,host:view_})}}),locale:'zh-CN'})
+  try{
+    const pico=()=>groupBox(view,'bot','Pico','3 在干')
+    assert.ok(groupBox(view,'terminal','Studio','1 + 6 在干'));assert.ok(pico());assert.ok(groupBox(view,'bot','Atlas','1 + 2 在干'))
+    assert.ok(!pico()!.text.includes('等你回复'),'展开时由聊天自己写')
+    await view.press(pico()!)
+    for(const text of ['活 a','活 c','活 e','迁移'])assert.equal(view.find({text}),null,text)
+    assert.ok(view.find({text:'活 b'}),'别的 bot 不受影响')
+    assert.ok(pico()!.text.includes('等你回复'),'收起后仍看得到有聊天在等你')
+    assert.deepEqual(view.persisted.plugin['board.collapsed'],['bot:env|Pico'])
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
 test('English lane headings',async()=>{
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'Pico · Home'}]})}}),locale:'en-US'})
-  try{assert.ok(groupBox(view,'bot','Pico · Home','Working'))}finally{await view.unmount()}
+  try{assert.ok(groupBox(view,'agent','Pico · Home','Working'))}finally{await view.unmount()}
 })
 test('点开打不开的行：轻提示，不带 Error 前缀、不是红色，下次操作或几秒后消失',async()=>{
   const row=fixture.rows[2]
@@ -221,7 +245,7 @@ test('War Room 照旧单独一个框：全部成员在框里，派它们的主�
   const member=(id:string,title:string,startedAt:number)=>({...base,id,title,startedAt,host:'env',owner:'lead',chat:'Bot · 主轴',war})
   const rows=[member('a','A 审查',now-5000),member('t','T 测试线',now-9000),member('d','D 复审',now-1000)]
   const sessions=[{id:'lead',title:'Bot · 主轴',host:'env'}],host={mode:'all' as const,names:{env:'Studio'},local:'Laptop'}
-  const [m]=panel.machines(visibleRows(rows,now,false),sessions,true,host)
+  const [{lanes:[m]}]=panel.machines(visibleRows(rows,now,false),sessions,true,host)
   assert.deepEqual(m.groups.map(g=>[g.title,g.rows.map(r=>r.id),g.lead]),[['War Room · 演示第一批',['t','a','d'],{title:'Bot · 主轴',running:true}]],'领头主会话不再单列一组')
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions,host})}}),locale:'zh-CN'})
   try{
@@ -251,7 +275,7 @@ test('进行中顺序稳定：组和组内按开始时间，刷新、tokens、�
   const now=Date.now(),{progress:_p,...base}=fixture.rows[2]
   const row=(id:string,owner:string|undefined,startedAt:number,extra:object={})=>({...base,id,title:id,owner,chat:owner??'',startedAt,at:startedAt,progressAt:startedAt,...extra})
   const first=[row('x1','x',now-50000),row('y1','y',now-40000),row('x2','x',now-30000),row('loose1',undefined,now-20000),row('y2','y',now-10000)]
-  const order=(rows:typeof first,sessions:{id:string;title:string}[])=>{const [m]=panel.machines(visibleRows(rows,now,false),sessions,true);return [...m.groups.filter(g=>g.rows.length).map(g=>`${g.key}:${g.rows.map(r=>r.id).join(',')}`),m.loose.map(r=>r.id).join(',')]}
+  const order=(rows:typeof first,sessions:{id:string;title:string}[])=>{const [{lanes:[m]}]=panel.machines(visibleRows(rows,now,false),sessions,true);return [...m.groups.filter(g=>g.rows.length).map(g=>`${g.key}:${g.rows.map(r=>r.id).join(',')}`),m.loose.map(r=>r.id).join(',')]}
   const before=order(first,[{id:'x',title:'X'}])
   assert.deepEqual(before,['|x:x1,x2','|y:y1,y2','loose1'])
   // y2 刚有进度和 tokens、x1 本轮结束在等协调、主会话 x 停了 y 在干：顺序不变。

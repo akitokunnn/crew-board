@@ -385,8 +385,8 @@ test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker�
   }) as typeof cli
   const source=createSource(read,()=>now,{load:async(_n,_w,rows)=>rows})
   const result=await source.load(fakeOrca())
-  assert.deepEqual(result.sessions,[{id:'home',title:'Pico · Home',paneKey:'p-home'},{id:'topic',title:'Pico · 派活看板',paneKey:undefined,status:'idle'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
-  assert.deepEqual(result.rows.map(r=>[r.id,r.owner]),[['d1','topic'],['d2','topic'],['d3',undefined]])
+  assert.deepEqual(result.sessions,[{id:'home',title:'Pico · Home',paneKey:'p-home',bot:'Pico'},{id:'topic',title:'Pico · 派活看板',paneKey:undefined,bot:'Pico',status:'idle'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
+  assert.deepEqual(result.rows.map(r=>[r.id,r.owner,r.bot]),[['d1','topic','Pico'],['d2','topic','Pico'],['d3',undefined,'Pico']])
   // 标题问过一次就记住，下一轮不再问。
   calls.length=0;await source.load(fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
 })

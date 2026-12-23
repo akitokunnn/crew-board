@@ -57,7 +57,7 @@ Orca first lists the access Crew asks for and prints the command that approves i
 | 🔴 | **Stuck** | No activity for 15 minutes, or 3 hours for dispatched Claude Code and Gemini runs and long Codex commands. |
 | ✓&nbsp;×&nbsp;■ | **Completed** | Finished, failed or stopped. Expand for Today or switch to This week for a daily breakdown. |
 
-Agents sit under the chat or session that dispatched them, and any group folds. The status bar keeps the count in view: `4 + 10 Working` means 4 main sessions running and 10 dispatched agents working.
+Each bot has its own box, with its chats inside and the agents under the chat that dispatched them. Any group folds. The status bar keeps the count in view: `4 + 10 Working` means 4 main sessions running and 10 dispatched agents working.
 
 ### War Rooms
 

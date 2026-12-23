@@ -23,13 +23,14 @@ Expand **Completed** for today. **This week** groups results by day starting Mon
 
 ## Grouping and order
 
-**In progress** has three levels:
+**In progress** has four levels:
 
 1. The machine, only in **All hosts** with a paired server, this machine first.
-2. War Rooms and main sessions, side by side.
-3. The workers, dispatched runs and subagents, indented below them.
+2. The bot. Each bot gets one box with all its chats. Sessions you started yourself come after the bots, without a box.
+3. War Rooms and main sessions, side by side.
+4. The workers, dispatched runs and subagents, indented below them.
 
-Every heading shows a short count and can be folded; folded groups stay folded. Work with no known main session comes last under its machine.
+Every heading shows a short count and can be folded; folded groups stay folded. Work with no known main session comes last under its bot, or under its machine when the bot is unknown too. A folded bot still shows when one of its chats is waiting for you.
 
 The order is stable: groups and rows go by start time, and only new or finished work changes it. Rows that are stuck or waiting for you go first.
 

@@ -52,7 +52,7 @@ function date(value?: string | number | null): number | undefined {
 // 同一 bot 内统一按来源标题筛选，未关联事项也不会产生第二个同名选项。
 function chatInfo(bot:Bot,item?:Item,work?:Work) {
   const title=item?.chat?.title || work?.source?.title || work?.workspace || ''
-  return {chatId:title?`${bot.id}:${title}`:'',chat:title?`${bot.name} · ${title}`:''}
+  return {bot:bot.name,chatId:title?`${bot.id}:${title}`:'',chat:title?`${bot.name} · ${title}`:''}
 }
 export function taskTitle(work:Work,item?:Item,agent?:Agent) {
   if(!/^(new messages|new chat|新消息|新聊天)$/i.test(work.title.trim()))return work.title
@@ -123,8 +123,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   // dispatchId → 它所属的 war（沿续派链找到的）；null 表示确认不在 war 里。任务书不会变，读过就不再读。
   const wars=new Map<string,War|null>()
   let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[];sessions:MainSession[]}|undefined
-  // 聊天 ID → 「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
-  const chatTitles=new Map<string,string>(),looked=new Set<string>()
+  // 聊天 ID → 所属 bot 和「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
+  const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
   let reading=Promise.resolve()
   const activity=createActivityReader(readCli)
@@ -196,7 +196,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)warnings.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
             for(const {chat} of i.items)if(sessionChat(chat)){
-              chatTitles.set(chat.id,`${bot.name} · ${chat.title}`)
+              chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
               // 同名聊天不止一个时，没关联事项的派活不靠标题认主会话。
               const known=chatByTitle.get(chat.title);chatByTitle.set(chat.title,known===undefined||known===chat.id?chat.id:null)
             }
@@ -275,11 +275,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const unknown=live.filter(a=>!chatTitles.has(a.orcaSessionId)&&!looked.has(a.orcaSessionId))
         if(titled&&unknown.length){
           for(const a of unknown)looked.add(a.orcaSessionId)
-          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,`${bot.name} · ${c.title}`)}catch{/* 标题退回 agent list 的 */}}
+          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch{/* 标题退回 agent list 的 */}}
         }
         return live.map(a=>{
-          const title=chatTitles.get(a.orcaSessionId)||a.title||a.workspace||t('未命名会话')
-          const session:MainSession={id:a.orcaSessionId,title,paneKey:a.paneKey}
+          const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')
+          const session:MainSession={id:a.orcaSessionId,title,paneKey:a.paneKey,...known&&{bot:known.bot}}
           if(a.state!=='working')session.status=isWaiting(a.state)?'waiting-person':'idle'
           return session
         })

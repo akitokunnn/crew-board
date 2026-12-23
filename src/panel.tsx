@@ -159,40 +159,46 @@ function WarRoom({group}:{group:WarGroup}){
     <Stack gap="xs">{group.rows.map(row=><TaskRow key={rowKey(row)} row={row}/>)}</Stack>
   </Box>
 }
-/** 进行中的第二级：一个 War Room，或一个主会话（bot 聊天、自己开的会话）。lead：war 的领头主会话（没有领头会话行时写在框里）。 */
+/** 一个 War Room，或一个主会话（bot 聊天、自己开的会话）。lead：war 的领头主会话（没有领头会话行时写在框里）。 */
 type SessionHeader={title:string;running:boolean;status?:MainSession['status']}
 export type Group=SessionHeader&{key:string;rows:BoardRow[];war?:War;lead?:SessionHeader}
-/** 第一级：一台机器。title 只在全部主机时有；loose 是找不到主会话的派活，排在这台机器最后。 */
-export type Machine={main:number;key:string;title?:string;groups:Group[];loose:BoardRow[]}
-// active 已按稳定顺序排好（卡住、等你回复在前，其余按开始时间），组和机器按首次出现排；war 的领头排第一。
+/** 第二级：一个 bot 和它的聊天。没有 title 的一份装自己开的会话和认不出 bot 的活，排在这台机器最后；loose 是找不到主会话的派活。 */
+export type Lane={main:number;key:string;title?:string;groups:Group[];loose:BoardRow[]}
+/** 第一级：一台机器。title 只在全部主机时有。 */
+export type Machine={key:string;title?:string;lanes:Lane[]}
+// active 已按稳定顺序排好（卡住、等你回复在前，其余按开始时间），各级都按首次出现排；war 的领头排第一。
 // 派 war 成员的主会话就是 war 的领头，由 War Room 框代替它的小标题；它另派的非 war 活照常在它的组里。
 // showStandalone 时没派活的在跑主会话也占一组，按名字排在最后。
 export function machines(active:BoardRow[],sessions:MainSession[],showStandalone:boolean,host?:HostView):Machine[]{
   const all=host?.mode==='all'&&Object.keys(host.names??{}).length>0,key=(h:string|undefined,id:string)=>`${h??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
-  const header=(title:string,session?:MainSession)=>({title:session?.title??(title||tr('未命名会话')),running:!!session&&mainWorking(session),...session?.status?{status:session.status}:{}})
-  const list=new Map<string,Machine>(),groups=new Map<string,Group>(),leads=new Set<string>()
-  const machineOf=(h?:string)=>{const k=all?h??'':'';let m=list.get(k);if(!m)list.set(k,m={main:0,key:k,title:all?(k?host?.names?.[k]??k:host?.local):undefined,groups:[],loose:[]});return m}
-  const groupOf=(m:Machine,k:string,make:()=>Group)=>{let g=groups.get(k);if(!g){groups.set(k,g=make());m.groups.push(g)}return g}
+  const header=(title:string,bot?:string,session?:MainSession)=>({title:short(session?.title??(title||tr('未命名会话')),bot),running:!!session&&mainWorking(session),...session?.status?{status:session.status}:{}})
+  const list=new Map<string,Machine>(),lanes=new Map<string,Lane>(),groups=new Map<string,Group>(),leads=new Set<string>()
+  const machineOf=(h?:string)=>{const k=all?h??'':'';let m=list.get(k);if(!m)list.set(k,m={key:k,title:all?(k?host?.names?.[k]??k:host?.local):undefined,lanes:[]});return m}
+  const laneOf=(h?:string,bot?:string)=>{const k=`bot:${h??''}|${bot??''}`;let l=lanes.get(k);if(!l){lanes.set(k,l={main:0,key:k,title:bot,groups:[],loose:[]});machineOf(h).lanes.push(l)}return l}
+  // bot 名已经写在上一级，聊天标题里不再重复。
+  const short=(title:string,bot?:string)=>bot&&title.startsWith(`${bot} · `)?title.slice(bot.length+3):title
+  const groupOf=(m:Lane,k:string,make:()=>Group)=>{let g=groups.get(k);if(!g){groups.set(k,g=make());m.groups.push(g)}return g}
   for(const row of active){
-    const m=machineOf(row.host)
+    const session=row.owner?live.get(key(row.host,row.owner)):undefined,bot=row.bot??session?.bot,m=laneOf(row.host,bot)
     if(row.war){
       const warKey=row.host?key(row.host,'war:'+row.war.id):'war:'+row.war.id
       const g=groupOf(m,warKey,()=>({key:warKey,title:`War Room · ${row.war!.name}`,running:false,rows:[],war:row.war}))
       if(row.lead)g.rows.unshift(row);else g.rows.push(row)
-      if(row.owner&&!g.lead){const k=key(row.host,row.owner),session=live.get(k);leads.add(k);g.lead=header(row.chat,session)}
+      if(row.owner&&!g.lead){leads.add(key(row.host,row.owner));g.lead=header(row.chat,bot,session)}
     }else if(row.owner){
-      const k=key(row.host,row.owner),session=live.get(k)
-      groupOf(m,k,()=>({key:k,...header(row.chat,session),rows:[]})).rows.push(row)
+      const k=key(row.host,row.owner)
+      groupOf(m,k,()=>({key:k,...header(row.chat,bot,session),rows:[]})).rows.push(row)
     }else m.loose.push(row)
   }
   for(const g of groups.values())if(g.war&&g.rows[0]?.lead)delete g.lead
   for(const [k,s] of [...live].sort((a,b)=>a[1].title.localeCompare(b[1].title))){
     if(!groups.has(k)&&!leads.has(k)){
       if(!showStandalone||s.status==='idle')continue
-      groupOf(machineOf(s.host),k,()=>({key:k,...header(s.title,s),rows:[]}))
+      groupOf(laneOf(s.host,s.bot),k,()=>({key:k,...header(s.title,s.bot,s),rows:[]}))
     }
-    if(mainWorking(s))machineOf(s.host).main++
+    if(mainWorking(s))laneOf(s.host,s.bot).main++
   }
+  for(const m of list.values())m.lanes.sort((a,b)=>+!a.title-+!b.title)
   // 本机在前，其余机器按配对列表的顺序。
   const order=Object.keys(host?.names??{}),rank=(k:string)=>k===''?-1:order.includes(k)?order.indexOf(k):order.length
   return [...list.values()].sort((a,b)=>rank(a.key)-rank(b.key))
@@ -206,7 +212,7 @@ function GroupView({group}:{group:Group}){
   const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
-      <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'bot':'branch'} onPress={group.rows.length?toggle:undefined}>
+      <List><ListItem key={`group:${group.key}`} icon={group.war?'layers':group.running?'agent':'branch'} onPress={group.rows.length?toggle:undefined}>
         <Row align="center" gap="xs">
           <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate>{group.war?'War Room':group.title}</Text></Box>
           <Box direction="row" shrink={false} align="center" gap="xs">
@@ -226,22 +232,44 @@ function GroupView({group}:{group:Group}){
     </Box>}
   </Box>
 }
+function Counts({main,working,stuck,open}:{main:number;working:number;stuck:number;open:boolean}){
+  return <Box direction="row" shrink={false} align="center" gap="xs">
+    {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
+    {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
+    <Text muted size="sm">{open?'▾':'▸'}</Text>
+  </Box>
+}
+const laneRows=(lane:Lane)=>[...lane.groups.flatMap(g=>g.rows),...lane.loose]
+function LaneView({lane}:{lane:Lane}){
+  const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
+  // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
+  const waiting=!open&&(lane.groups.some(g=>g.status==='waiting-person'||g.lead?.status==='waiting-person')||laneRows(lane).some(r=>r.status==='waiting-person'))
+  const body=open&&<>
+    {lane.groups.map(g=><GroupView key={g.key} group={g}/>)}
+    {lane.loose.length>0&&<PageRows rows={lane.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[lane.key]:p})}/>}
+  </>
+  if(!lane.title)return <Stack gap="sm">{body}</Stack>
+  return <Box border radius="md" gap="none">
+    <List><ListItem key={lane.key} icon="bot" onPress={()=>toggleCollapsed(lane.key,open)}>
+      <Row align="center" gap="xs">
+        <Box grow minWidth={0}><Text weight="semibold" size="sm" truncate>{lane.title}</Text></Box>
+        {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
+        <Counts main={lane.main} {...counts(laneRows(lane))} open={open}/>
+      </Row>
+    </ListItem></List>
+    {open&&<Box paddingX="sm" paddingY="xs" gap="xs">{body}</Box>}
+  </Box>
+}
 function MachineView({machine}:{machine:Machine}){
-  const page=read(loosePage)[machine.key]??0,key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
-  const {working,stuck}=counts([...machine.groups.flatMap(g=>g.rows),...machine.loose])
+  const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
     {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} icon="terminal" onPress={()=>toggleCollapsed(key,open)}>
       <Row align="center" gap="xs">
         <Box grow minWidth={0}><Text weight="semibold" size="sm" truncate>{machine.title}</Text></Box>
-        <Box direction="row" shrink={false} align="center" gap="xs">
-          {(working>0||machine.main>0)&&<Badge tone="success">{workingTotal(machine.main,working)} {tr('在干')}</Badge>}
-          {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
-          <Text muted size="sm">{open?'▾':'▸'}</Text>
-        </Box>
+        <Counts main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} open={open}/>
       </Row>
     </ListItem></List></Box>}
-    {open&&machine.groups.map(g=><GroupView key={g.key} group={g}/>)}
-    {open&&machine.loose.length>0&&<PageRows rows={machine.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[machine.key]:p})}/>}
+    {open&&machine.lanes.map(l=><LaneView key={l.key} lane={l}/>)}
   </Stack>
 }
 function Pager({index,total,onPage}:{index:number;total:number;onPage:(page:number)=>void}){
