@@ -8,7 +8,7 @@ import { DAY, STUCK_AFTER, activeStatus, isSettled, isWaiting, running } from '.
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
-import { CORE_KEY,cacheGet,cacheSet,type CacheStore } from './cache'
+import { CORE_KEY,packedGet,packedSet,type CacheStore } from './cache'
 
 type Bot = { id: string; name: string; server?: { name: string; on: string } }
 type BotList = { bots: Bot[]; unreachable?: { name?: string }[] }
@@ -136,7 +136,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     return run
   }
   const restore=(orca:OrcaWorkerApi)=>restoring??=(async()=>{
-    const c=await cacheGet<CoreCache>(orca.storage,coreKey);if(!c)return
+    const c=(await packedGet<CoreCache>(orca.storage,coreKey))?.value;if(!c)return
     botCache=c.botCache;botAt=c.botAt;pluginKey=c.pluginKey
     for(const [id,d] of c.details)details.set(id,d)
     for(const [id,t] of c.completion)completion.set(id,t)
@@ -155,7 +155,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   let lastCoreSaved=''
   async function persistCore(orca:OrcaWorkerApi){
     const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports],wars:[...wars]}
-    const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await cacheSet(orca.storage,coreKey,value))lastCoreSaved=sig
+    const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await packedSet(orca.storage,coreKey,sig))lastCoreSaved=sig
   }
   // 只在有新结算的 dispatch 时读一次收件箱（只读，不改已读状态），取 worker_done 的 reportPath。
   async function findReports(settled:{id:string;at?:number}[]){

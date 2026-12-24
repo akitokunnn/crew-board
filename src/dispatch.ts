@@ -6,7 +6,7 @@ import { claudeTokens,createUsageState,ingestUsage,enrichUsage,promptKey,type Pa
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { cacheGet,cacheSet,type CacheStore } from './cache'
+import { packedGet,packedSet,type CacheStore } from './cache'
 import { processCommandLines } from './processes'
 import { createCodexTitles } from './subagents'
 import { warOf } from './war'
@@ -273,11 +273,12 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
       if(/^board\.local\.(v[1-6]\.\d+|logs\.v1)$/.test(key))await store.delete(key).catch(()=>{})
     }
     for(let i=0;i<shardCount;i++){
-      const entries=await cacheGet<[string,Stored][]>(store,keyOf(i));if(!entries)continue
-      for(const [path,state] of entries)transcripts.set(path,hydrate(state))
-      saved.set(i,JSON.stringify(entries))
+      const stored=await packedGet<[string,Stored][]>(store,keyOf(i));if(!stored)continue
+      for(const [path,state] of stored.value)transcripts.set(path,hydrate(state))
+      // 旧版没压缩的不记成已存，下次保存时换成压缩的。
+      if(stored.packed)saved.set(i,JSON.stringify(stored.value))
     }
-    const logEntries=await cacheGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(logEntries){for(const [path,entry] of logEntries)logs.set(path,entry);savedLogs=JSON.stringify(logEntries)}
+    const storedLogs=await packedGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(storedLogs){for(const [path,entry] of storedLogs.value)logs.set(path,entry);if(storedLogs.packed)savedLogs=JSON.stringify(storedLogs.value)}
   }
   // 任务书只读一次（按 mtime 缓存）：摘要用来认出启动器起的会话，war 标记决定它归哪个 War Room。
   const briefs=new Map<string,{mtime:number;key:string;war?:War}>()
@@ -303,8 +304,8 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
     persistedAt=Date.now()
     const shards=Array.from({length:shardCount},()=>[] as [string,Stored][])
     for(const [path,s] of transcripts){const bucket=parseInt(commandKey(path).slice(0,2),16)%shardCount;shards[bucket].push([path,serial(s)])}
-    for(let i=0;i<shardCount;i++){const sig=JSON.stringify(shards[i]);if(sig!==saved.get(i)&&await cacheSet(store,keyOf(i),shards[i]))saved.set(i,sig)}
-    const logEntries=[...logs],sig=JSON.stringify(logEntries);if(sig!==savedLogs&&await cacheSet(store,logKey,logEntries))savedLogs=sig
+    for(let i=0;i<shardCount;i++){const sig=JSON.stringify(shards[i]);if(sig!==saved.get(i)&&await packedSet(store,keyOf(i),sig))saved.set(i,sig)}
+    const logEntries=[...logs],sig=JSON.stringify(logEntries);if(sig!==savedLogs&&await packedSet(store,logKey,sig))savedLogs=sig
   }
   return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>{
     await restore(store)

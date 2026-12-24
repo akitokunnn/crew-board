@@ -1,3 +1,4 @@
+import { packedGet } from './cache'
 import {test,assert} from 'orca/testing'
 import {mkdir,mkdtemp,writeFile,appendFile,stat,utimes,rm} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -109,6 +110,11 @@ test('重启 reader 从 storage 恢复文件偏移与 tokens/外派结果，只�
     const first=createDispatchReader(home),firstRows=await first.load(now,[],[row],store);assert.equal(firstRows[0].tokens,100);assert.equal(firstRows[1].tokens,7);assert.ok(values.get('board.local.logs.v2')?.length)
     // 抹掉已读过的派活标记（字节数不变）：若重启后从头重读就找不到派活、拿不到 tokens。
     await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+count(100)+call+'x'.repeat(1024*1024)+'\n');await appendFile(path,count(150));const restarted=createDispatchReader(home),restartedRows=await restarted.load(now,[],[row],store);assert.equal(restartedRows[0].tokens,150);assert.equal(restartedRows[1].tokens,7)
+    // 大块缓存压缩后存；旧版留下的没压缩的照样能读，并在下次保存时换成压缩的。
+    const local=[...values.keys()].filter(k=>k.startsWith('board.local.'));assert.ok(local.length>1);for(const k of local)assert.match(values.get(k),/^gz:/)
+    for(const k of local)values.set(k,(await packedGet<unknown>(store,k))!.value)
+    const upgraded=await createDispatchReader(home).load(now,[],[row],store);assert.equal(upgraded[0].tokens,150);assert.equal(upgraded[1].tokens,7)
+    for(const k of local)assert.match(values.get(k),/^gz:/)
   }finally{await rm(home,{recursive:true,force:true})}
 })
 test('无最终结果但启动进程已结束：后台被杀/前台返回判已中止，标出同前缀后续接手；脱离 shell 的不算',async()=>{
