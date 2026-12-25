@@ -268,3 +268,24 @@ test('派活列表没读到、沿用上次的时，已被续派的旧派活不�
   await tick()
   for(const options of [{core:false},{}])assert.deepEqual((await load(options)).rows.map(r=>[r.id,r.status,r.completedAt]),[['d2','working',undefined],['d1','done',T0-5000]])
 })
+const pty=(id:string,worktreeId='ws')=>active(id,'',{resource:{endpointIncarnation:'pty:1',worktreeId}})
+test('事项里早已失效的派活不影响别的会话：在干的、等你回复的主会话和自己派的 worker 都照常列出',async()=>{
+  const {o,load}=fake()
+  o.items.b=[{number:1,title:'事项',status:'in_progress',chat:{id:'x',kind:'chat',title:'主题'},links:[link('gone')]}]
+  o.agents=[chat('mine'),chat('ask','waiting'),chat('own')];o.workers=[active('other','own')]
+  const view=async()=>{const r=await load();return [r.rows.length,r.sessions?.map(s=>[s.id,s.status??'working'])]}
+  assert.deepEqual(await view(),[0,[['mine','working'],['ask','waiting-person']]])
+  assert.deepEqual(await view(),[0,[['mine','working'],['ask','waiting-person'],['own','working']]])
+})
+test('终端里的 worker 认不出会话时只数一遍，读详情失败也一样；以前就在的、别的工作区的、等你回复的会话照常列出',async()=>{
+  let now=T0-600000;const {o,load}=fake(()=>now)
+  o.agents=[chat('mine')];await load();await tick()
+  now=T0;o.works.b=[work('d')];o.workers=[pty('d')];o.fail=args=>args[1]==='worker-show'
+  o.agents=[chat('mine'),chat('tui'),chat('far','working',{worktreeId:'else'}),chat('ask','waiting')]
+  const view=async(options?:LoadOptions)=>{const r=await load(options);return [r.rows.map(r=>[r.id,r.status]),r.sessions?.map(s=>s.id)]}
+  assert.deepEqual(await view(),[[['d','working']],['mine','far','ask']])
+  await tick();for(const options of [{core:false},{fresh:true}])assert.deepEqual(await view(options),[[['d','working']],['mine','far','ask']])
+  // 十分钟后读到详情：原来是 ask 在等。
+  now+=11*60000;o.fail=()=>false;o.show=async()=>({dispatch:{assigneePaneKey:'p-ask'}});await load();await tick()
+  assert.deepEqual(await view({core:false}),[[['d','waiting-person']],['mine','tui','far']])
+})

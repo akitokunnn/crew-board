@@ -22,3 +22,21 @@ export function mergeTasks(bots: BotWorks[], inUse: (id: string) => boolean, pri
   const superseded = [...tasks].filter(([id, t]) => followed.has(id) && !isSettled(t.work.state)).map(([id, t]) => { tasks.delete(id); return t })
   return { tasks: [...tasks.values()], superseded }
 }
+
+/** 一条没结束的派活在哪个会话里跑。keys：会话 ID 和面板键，都还不知道时为空；place：它的工作区。 */
+export type Holder = { keys: string[]; place?: string; startedAt: number }
+type Session = { orcaSessionId: string; paneKey?: string; worktreeId?: string }
+/**
+ * 不归任何派活的会话，按主会话列。
+ * 还认不出会话的派活（终端里跑的，要读到详情才知道）最多各藏起一个可能是它的会话，免得数两遍：同一个工作区、派活之前没见过。
+ * 藏哪个是猜的，所以只在 maybe 里挑；等你回复的不放进 maybe，宁可多列一条也不能漏。
+ */
+export function freeSessions<T extends Session>(sessions: T[], holders: Holder[], maybe: (s: T) => boolean, seenAt: (s: T) => number | undefined, samePlace: (a: string, b: string) => boolean): T[] {
+  const taken = new Set(holders.flatMap(h => h.keys)), free = sessions.filter(s => !taken.has(s.orcaSessionId) && !(s.paneKey && taken.has(s.paneKey)))
+  for (const h of holders) if (!h.keys.length) {
+    const own = free.filter(s => maybe(s) && (seenAt(s) ?? Infinity) >= h.startedAt && (!h.place || !s.worktreeId || samePlace(h.place, s.worktreeId)))
+      .sort((a, b) => (seenAt(b) ?? Infinity) - (seenAt(a) ?? Infinity))[0]
+    if (own) free.splice(free.indexOf(own), 1)
+  }
+  return free
+}

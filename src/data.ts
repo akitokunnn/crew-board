@@ -4,7 +4,7 @@ import { cli, isNoReply, isUnreachable } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Behind, BoardRow, MainSession, Report, War } from './protocol'
 import { warOf } from './war'
-import { mergeTasks, type BotWorks, type Task } from './roster'
+import { freeSessions, mergeTasks, type BotWorks, type Holder, type Task } from './roster'
 import { DAY, STUCK_AFTER, activeStatus, isSettled, isWaiting, running } from './protocol'
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
@@ -146,7 +146,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   // 安静太久的会话最近一次读到的记录；updatedAt 没变就还有效。
   const histories=new Map<string,{updatedAt:number;readAt:number;history?:History}>(),asking=new Map<string,Promise<Detail|undefined>>()
   // 聊天 ID → 所属 bot 和「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查；没问成的下一轮列表再问。
-  const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>(),askAgain=new Set<string>(),listed=new Set<string>()
+  const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>(),askAgain=new Set<string>()
+  // 主会话第一次列出来的时刻。
+  const listed=new Map<string,number>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
   let reading=Promise.resolve()
   const activity=createActivityReader(readCli)
@@ -334,7 +336,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const agent=sessionId?agentBySession.get(sessionId):agents.find(a=>a.paneKey&&a.paneKey===d?.dispatch?.assigneePaneKey)
         const workspace=findWorkspace(d?.projection?.workspace?.id??resource?.worktreeId??d?.worker?.worktreeId??live?.projection?.workspace?.id??live?.resource?.worktreeId??agent?.worktreeId)
         const progressAt=Math.max(w.progressUpdatedAt??0,date(d?.dispatch?.progressUpdatedAt)??0,w.startedAt)
-        return {d,worker,sessionId,agent,workspace,progressAt}
+        return {d,worker,sessionId,agent,workspace,progressAt,place:resource?.worktreeId??d?.worker?.worktreeId??live?.resource?.worktreeId??live?.projection?.workspace?.id}
       }
       // 派这条活的主会话：先按来源标题认，同名不止一个或认不出时，用事项所在的聊天（事项可能记在别的聊天下）。
       const owned=(row:BoardRow,bot:Bot,chatByTitle:Map<string,string|null>,w:Work,item?:Item):BoardRow=>{
@@ -343,20 +345,25 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         return sessionChat(item?.chat)?{...row,owner:item.chat.id}:row
       }
       // 空闲的也给，显示哪些由 worker.ts 定：它再开始干时，不用重读就能列出来。
-      const mainSessions=async(rows:BoardRow[]):Promise<MainSession[]>=>{
-        const dispatched=new Set(rows.flatMap(r=>[r.sessionId,r.paneKey]).filter(Boolean))
+      const mainSessions=async(rows:BoardRow[],tasks:Task[]):Promise<MainSession[]>=>{
         const owners=new Set(rows.filter(running).map(r=>r.owner)),idle=(a:Agent)=>a.state==='done'||a.state==='idle'
-        let live=agents.filter(a=>!dispatched.has(a.orcaSessionId)&&!(a.paneKey&&dispatched.has(a.paneKey))&&(a.state==='working'||isWaiting(a.state)||idle(a)))
-        if(live.every(a=>idle(a)&&!owners.has(a.orcaSessionId)))return live.map(session)
+        const holders=tasks.flatMap(({work:w}):Holder[]=>{
+          const {d,sessionId,agent,place}=current(w),keys=[sessionId,agent?.orcaSessionId,agent?.paneKey,d?.dispatch?.assigneePaneKey].filter(x=>x!==undefined)
+          // 详情读到了也没写是哪个会话的，就当认不出，不去猜。
+          return keys.length||!d&&!isSettled(w.state)?[{keys,place,startedAt:w.startedAt}]:[]
+        })
+        const taken=new Set(holders.flatMap(h=>h.keys)),live=agents.filter(a=>a.state==='working'||isWaiting(a.state)||idle(a))
+        if(live.every(a=>taken.has(a.orcaSessionId)||a.paneKey&&taken.has(a.paneKey)||idle(a)&&!owners.has(a.orcaSessionId)))return freeSessions(live,holders,()=>false,()=>undefined,()=>false).map(session)
         // 不是 bot 派的 worker 没有派活行，按在跑的会话列，不然哪边都没有。
         // 有 bot 没读到时分不清，都不列；刚派的可能只是派活列表先读了，下一轮还没有行才列。
-        const ids=new Set(rows.map(r=>r.id)),workers=(await activeWorkers()).filter(w=>partial||ids.has(w.dispatchId)||contexts.length&&!unlisted.has(w.dispatchId))
-        const busy=new Set(workers.map(sessionOf))
-        live=live.filter(a=>!busy.has(a.orcaSessionId))
-        // 有派活还认不出是哪个会话时，没见过的会话可能就是它，先不当主会话列。
-        if(contexts.some(c=>c.candidates.some(w=>!isSettled(w.state)&&!details.has(w.dispatchId)&&!current(w).sessionId)))live=live.filter(a=>listed.has(a.orcaSessionId)||chatTitles.has(a.orcaSessionId))
-        for(const a of live)listed.add(a.orcaSessionId)
-        return live.map(session)
+        const ids=new Set(tasks.map(x=>x.work.dispatchId)),workers=await activeWorkers(),known=new Set(workers.map(sessionOf))
+        const busy=new Set(workers.filter(w=>partial||ids.has(w.dispatchId)||contexts.length&&!unlisted.has(w.dispatchId)).map(sessionOf))
+        const free=new Set(freeSessions(live.filter(a=>!isWaiting(a.state)&&!busy.has(a.orcaSessionId)),holders,a=>a.state==='working'&&!known.has(a.orcaSessionId)&&!chatTitles.has(a.orcaSessionId),a=>listed.get(a.orcaSessionId),(a,b)=>workspaceKey(a)===workspaceKey(b)))
+        // 等人回复的，除非有派活行已经写着它在等，不然一律列出来：拿不准时宁可多一条，不能漏。
+        const asking=new Set(rows.filter(r=>r.status==='waiting-person').flatMap(r=>[r.sessionId,r.paneKey]))
+        const shown=live.filter(a=>free.has(a)||isWaiting(a.state)&&!asking.has(a.orcaSessionId)&&!(a.paneKey&&asking.has(a.paneKey)))
+        for(const a of shown)if(!listed.has(a.orcaSessionId))listed.set(a.orcaSessionId,now)
+        return shown.map(session)
       }
       const session=(a:Agent):MainSession=>{
         const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')
@@ -367,16 +374,16 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 只用已经读到的拼行，不发命令；缺的详情由后台补。
       const terminals=new Map<string,TerminalAgent|undefined>(),cached=(id:string)=>{seen.add(id);return details.get(id)?.value}
       const quiet=(w:Work,agent:Agent|undefined,progressAt:number):agent is Agent=>!isSettled(w.state)&&!w.idle&&agent?.state==='working'&&!!agent.updatedAt&&now-Math.max(progressAt,agent.updatedAt)>=STUCK_AFTER
-      const build=async()=>{
+      const build=async(tasks:Task[])=>{
         const rows:BoardRow[]=[]
-        for(const {bot,chatByTitle,work:w,item,link} of roster()){
+        for(const {bot,chatByTitle,work:w,item,link} of tasks){
           const {d,worker,agent,workspace,progressAt}=current(w),checked=agent&&histories.get(agent.orcaSessionId)
           const activityAt=activityEvidence(agent,progressAt,now,quiet(w,agent,progressAt)&&checked?.updatedAt===agent.updatedAt?checked?.history:undefined)
           rows.push(inWar(owned(withReport(mergeRow(bot,w,item,link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,item),wars.get(w.dispatchId)))
         }
         return local?rows:remoteChildren(rows,panes)
       }
-      const read=async()=>{const rows=await build();return {rows,sessions:await mainSessions(rows)}}
+      const read=async()=>{const tasks=roster(),rows=await build(tasks);return {rows,sessions:await mainSessions(rows,tasks)}}
       // 第一帧只依赖 Orca 快速列表；不等本机会话文件。
       if(onCore)await onCore({...await read(),warnings:[...warnings],limits:[...limits],unreachable,observedAt:now})
       paged=true;if(nextPage)await activeWorkers()
@@ -460,7 +467,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const bots=await botsPromise
       open=new Map([...[...open].filter(([id,x])=>!fresh.has(x.bot)&&!replaced.has(id)&&bots.some(b=>b.id===x.bot)),...tasks.filter(x=>!isSettled(x.work.state)).map(x=>[x.work.dispatchId,{bot:x.bot.id,work:x.work}] as const)])
       strays=new Set((active?await active:[]).filter(w=>!found.has(w.dispatchId)).map(w=>w.dispatchId))
-      for(const id of histories.keys())if(!agentBySession.has(id))histories.delete(id)
+      for(const seenBefore of [histories,listed])for(const id of seenBefore.keys())if(!agentBySession.has(id))seenBefore.delete(id)
       // 有 bot 没读到时不清理：它的派活只是这一轮没看见。
       if(!partial){
         for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
