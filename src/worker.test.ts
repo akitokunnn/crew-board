@@ -2,6 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createWorker, barText } from './worker'
 import { fixture } from './fixtures'
 import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
+import { language, setLanguage, t } from './i18n'
 import type { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { DAY, STUCK_AFTER, counts, visibleRows,type Snapshot } from './protocol'
@@ -494,4 +495,23 @@ test('主会话和 worker 都停在提示符时，仍在跑的后台子代理是
     await worker.emit('agent.status.changed',{...event,paneKey:'w',sessionId:'work',mainAgent:{state:'working',stateStartedAt:now+2},receivedAt:now+2})
     assert.equal(bar()?.text,'2 在干')
   }finally{await worker.deactivate()}
+})
+test('面板换了语言就重读并记住，下次启动先用它',async()=>{
+  const other=language()==='zh'?'en-US':'zh-CN',word=other==='zh-CN'?'在干':'Working',loads:string[]=[]
+  const source={load:async()=>{loads.push(t('在干'));return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{}}
+  const start=async(storage:Record<string,any>)=>{const main=createWorker(source,{files:[]}),host=mockHost({results:{'statusBar.update':{ok:true}},storage});return {host,worker:await mountWorker({default:main.activate,deactivate:main.deactivate},{host})}}
+  const until=async(ok:()=>boolean)=>{for(let i=0;i<200&&!ok();i++)await new Promise(r=>setTimeout(r,10));assert.ok(ok())}
+  const system=language()
+  try{
+    const first=await start({})
+    await until(()=>loads.length>0)
+    await first.worker.request('board.locale',{locale:other} as never)
+    await until(()=>loads.at(-1)===word)
+    const count=loads.length;await first.worker.request('board.locale',{locale:other} as never)
+    await new Promise(r=>setTimeout(r,60));assert.equal(loads.length,count);assert.equal(first.host.data().storage['board.locale'],other);await first.worker.deactivate()
+    setLanguage(system);loads.length=0
+    const second=await start({'board.locale':other})
+    await until(()=>loads.length>0);assert.equal(loads[0],word)
+    assert.ok(second.host.callsOf('statusBar.update').every(c=>JSON.stringify(c).includes(word)));await second.worker.deactivate()
+  }finally{setLanguage(system)}
 })

@@ -9,6 +9,7 @@ import { createHistory } from './history-store'
 import { ownState } from './activity'
 import { EMPTY, counts, isRecent, longAway, recall, activeStatus, mainWorking, workingTotal, running, visibleRows, publicRows, type BoardRow, type MainSession, type Snapshot, type Status } from './protocol'
 import { language, t, setLanguage, type Language } from './i18n'
+import { LOCALE_KEY } from './cache-key'
 import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
 
 // Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们当「该刷新了」的提示，不读内容。
@@ -47,7 +48,10 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status]),s.behind?.map(b=>[b.host,b.offline,b.slow]),Object.keys(s.seen??{})])
       // 只是上次看到的行，历史里已经记了完成，就以完成为准。
       const unfinished=(rows:BoardRow[])=>rows.filter(r=>r.status!=='last-seen'||!history.finished(r))
+      const useLocale=(locale:string)=>{lang=language(locale);setLanguage(locale)}
       const restored=(async()=>{
+        // worker 问不到 Orca 的界面语言，只能记住面板上次报的，不然每次启动都先按系统语言来。
+        const locale=await cacheGet<string>(orca.storage,LOCALE_KEY);if(locale)useLocale(locale)
         const stored=await cacheGet<Snapshot>(orca.storage,snapshotKey(viewKey()))??await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY),cached=stored&&recall(stored)
         await history.remember(cached?.rows.filter(r=>!running(r))??[])
         if(cached?.updatedAt){raw=unfinished(visibleRows(cached.rows,Date.now(),false));snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions,cached.seen]),at:Date.now()}}
@@ -159,11 +163,18 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         lastSig=sig;later(()=>void watch(),watchMs)
       }
       // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。
-      orca.panels.handle('board.locale',async (input)=>{lang=language((input as {locale:string}).locale);setLanguage((input as {locale:string}).locale);await restored;await publish(snapshot.error);return {ok:true}})
+      orca.panels.handle('board.locale',async (input)=>{
+        await restored
+        const {locale}=input as {locale:string},before=lang
+        useLocale(locale);await publish(snapshot.error)
+        // 警告等文字在读取时就写成了当时的语言，换了语言要重读。
+        if(lang!==before){void cacheSet(orca.storage,LOCALE_KEY,locale);void refresh(true)}
+        return {ok:true}
+      })
       orca.panels.handle('board.get',()=>snapshot)
       // 手动刷新：完整读一轮（含 Orca CLI）。已有一轮在读时它可能早于点击，等它后面补的那轮读完再返回。
       orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();refocus(true);fresh=true;await refresh(true);if(pending)await pending.run;return {ok:true}})
-      const findRow=async(id:string,host?:string)=>raw.find(r=>r.id===id&&r.host===host)??await history.find(id,host)
+      const findRow=async(id:string,host?:string)=>{await restored;return raw.find(r=>r.id===id&&r.host===host)??await history.find(id,host)}
       orca.panels.handle('board.open',async({id,host})=>{
         const row=await findRow(id,host);if(!row)return {ok:false,error:tr('任务已不在看板中')}
         try{const target=await source.open(orca,row);return {ok:true,target}}catch(e){return {ok:false,error:e instanceof Error?e.message:String(e)}}
