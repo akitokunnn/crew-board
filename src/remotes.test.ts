@@ -13,6 +13,12 @@ type State = Parameters<typeof studio>[0]
 const up = (): State => ({ fail: () => undefined })
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r }); return { promise, resolve } }
 const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(ok(), '超时') }
+// 先读到一次，再确认掉线；宽限期很短，所以等到状态真的出现。
+async function dropped(state: State, { source, orca }: ReturnType<typeof studio>) {
+  await source.load(orca); await until(() => !!source.current()?.rows.some(r => r.host && r.status === 'working'))
+  state.fail = refused
+  await source.load(orca, undefined, { fresh: true }); await until(() => !!source.current()?.behind?.[0]?.offline)
+}
 const remote = (more: Partial<BoardRow> = {}): BoardRow => ({ ...localRow, id: 'd', host: 'env', ...more })
 const snap = (at: number, rows: BoardRow[], more: Partial<Snapshot> = {}): Snapshot => ({ updatedAt: at, rows, sessions: [], host: { mode: 'all', names: { env: 'Studio' } }, seen: { env: at }, ...more })
 const json = <T>(x: T): T => JSON.parse(JSON.stringify(x))
@@ -143,9 +149,8 @@ test('探测自己出错不算恢复：旧行留着，不接着发整套命令',
 })
 
 test('探测通了、整套还没读完：提示和三小时撤下都保持，读完才换成新数据', async () => {
-  const state = up(), { source, orca } = studio(state, undefined, 20)
-  await source.load(orca, undefined, { late: async () => {} }); await new Promise(r => setTimeout(r, 50))
-  state.fail = refused; await source.load(orca); await new Promise(r => setTimeout(r, 50))
+  const state = up(), room = studio(state, undefined, 20), { source, orca } = room
+  await dropped(state, room)
   for (const [hours, shown] of [[1, 1], [4, 0]]) await later(hours * HOUR, async () => {
     const gate = deferred(), late: Snapshot['rows'][] = []
     state.fail = () => undefined; state.wait = cmd => cmd === 'agent list' ? gate.promise : undefined
@@ -174,20 +179,20 @@ test('War Room 撤下没结束的成员后不算完成，进历史也不算；�
 })
 
 test('点刷新时旧探测还在跑：结束后补一次，不并发', async () => {
-  const state = up(), room = studio(state, undefined, 20), { source, orca, taken, peak } = room, late: BoardRow[][] = []
-  await source.load(orca); await new Promise(r => setTimeout(r, 50))
-  state.fail = refused; await source.load(orca); await new Promise(r => setTimeout(r, 50)); taken()
+  const state = up(), room = studio(state, undefined, 20), { source, orca, taken } = room, late: BoardRow[][] = []
+  await dropped(state, room); taken()
   await later(35000, async () => {
-    const gate = deferred(); let first = true
-    state.wait = cmd => cmd === 'host name' && first ? gate.promise : undefined
-    const options = { late: async (r: { rows: BoardRow[] }) => { late.push(r.rows) } }
+    const gate = deferred(), options = { late: async (r: { rows: BoardRow[] }) => { late.push(r.rows) } }
+    let probes = 0
+    // 第一次探测是点击前发的，注定失败；机器这时已经恢复。
+    state.wait = cmd => cmd === 'host name' ? gate.promise : undefined
+    state.fail = cmd => cmd === 'host name' && ++probes === 1 ? refused() : undefined
     await source.load(orca, undefined, options)
-    await source.load(orca, undefined, { ...options, fresh: true }); await source.load(orca, undefined, { ...options, fresh: true })
-    peak.now = 0; first = false; gate.resolve()
-    await new Promise(r => setTimeout(r, 0)); state.wait = undefined
-    await until(() => taken().length > 0 || late.length > 0)
-    state.fail = () => undefined
+    for (let i = 0; i < 2; i++) await source.load(orca, undefined, { ...options, fresh: true })
+    assert.deepEqual(taken(), ['host name'], '旧探测没结束前不再发')
+    gate.resolve()
     await until(() => late.at(-1)?.some(r => r.host && r.status === 'working') === true)
+    assert.equal(taken().filter(c => c === 'host name').length, 1, '连点两次也只补一次')
   })
 })
 
