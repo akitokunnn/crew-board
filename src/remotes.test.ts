@@ -414,3 +414,22 @@ test('采集超时或掉线后，点击跳转照样直接发命令', async () =>
     assert.equal(await source.open(orca, row), 'worker'); assert.deepEqual(taken(), ['terminal switch --terminal t1'])
   }
 })
+
+test('跟随的机器解除配对：点刷新，或它整轮拒绝后的下一轮，改回本机并显示本机的行；列表读不到时不动', async () => {
+  for (const manual of [true, false]) {
+    const state = up(), room = studio(state), { source, orca } = room, { worker, stored } = await board(room)
+    try {
+      const select = (workspaceId: string) => worker.emit('workspace.changed', { context: { workspaceId, branch: '', displayName: '', terminals: [] } })
+      await worker.request('board.refresh'); await select('ws'); await worker.request('board.host', { mode: 'follow' }); await worker.request('board.refresh')
+      assert.deepEqual((await worker.request('board.get')).rows.map(r => r.host), ['env'])
+      state.unpaired = state.listFails = true; state.fail = () => new Error('Unknown Orca server')
+      await worker.request('board.refresh'); assert.equal(source.viewKey(), 'env')
+      state.listFails = false
+      if (!manual) { await source.load(orca); assert.equal(source.viewKey(), ''); continue }
+      await worker.request('board.refresh'); assert.equal(source.viewKey(), '')
+      for (let i = 0; i < 100 && (await worker.request('board.get')).rows[0]?.id !== 'local'; i++) await new Promise(r => setTimeout(r, 10))
+      const shown = await worker.request('board.get')
+      assert.deepEqual([shown.rows.map(r => r.id), shown.behind, shown.warnings], [['local'], [], []]); assert.ok(stored()['board.snapshot.v1'])
+    } finally { await worker.deactivate() }
+  }
+})

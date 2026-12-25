@@ -90,8 +90,10 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   // 慢主机读完时补推给最近一轮；手动刷新补的那次替掉它前面的，只推最后的结果。
   const late = new Map<string, { run: Promise<void>; key: string; push: () => Promise<void> | undefined }>()
   const load = async (orca: OrcaWorkerApi, onCore: ((data: SourceResult) => Promise<void>) | undefined, options: LoadOptions | undefined) => {
-    const warnings: string[] = [], all = mode === 'all', key = viewKey()
-    if (all && (options?.fresh || Date.now() - listedAt >= PAIRED_FOR)) await environments().catch(async () => { warnings.push(t('配对主机列表暂不可读')); names ??= await remotes.savedNames(orca) })
+    const warnings: string[] = [], all = mode === 'all'
+    // 跟随的主机可能已解除配对：手动刷新或它整轮拒绝时复核，确认了就改回本机。
+    if ((all || current !== LOCAL) && (options?.fresh || all && Date.now() - listedAt >= PAIRED_FOR || (all ? [...names?.keys() ?? []] : [current]).some(remotes.refused))) await environments().catch(async () => { if (all) warnings.push(t('配对主机列表暂不可读')); names ??= await remotes.savedNames(orca) })
+    const key = viewKey()
     const paired = all ? [...names!.keys()] : current === LOCAL ? [] : [current]
     await Promise.all(paired.map(e => remotes.seed(orca, e)))
     const done = new Set<string>(), runs = new Map(paired.map(e => [e, remotes.read(orca, e, !!options?.fresh, all ? remoteGapMs : 0)]))

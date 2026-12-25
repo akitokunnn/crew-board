@@ -121,7 +121,9 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
               snapshot={...snapshot,sessions:setSessions([...known.filter(s=>!s.host),...result.sessions?.filter(s=>s.host)??[]],0),...notes(result),updatedAt:Date.now()}
               await publish(snapshot.error);if(!stopped&&epoch===revision&&at===viewKey())await save()
             }})
-            if(stopped||epoch!==revision||at!==viewKey())return
+            // 跟随的主机解除了配对，读取时已改回本机。
+            if(!stopped&&epoch===revision&&at!==viewKey())return void switchHost()
+            if(stopped||epoch!==revision)return
             blank=false
             if(core)lastCoreAt=Date.now()
             setRows(result.rows,result.observedAt);snapshot={...snapshot,sessions:setSessions(result.sessions,result.observedAt),updatedAt:Date.now(),...notes(result),fromCache:false,enriching:false}
@@ -216,7 +218,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const cached:Snapshot|undefined=live?{rows:live.rows,sessions:live.sessions,...notes(live),updatedAt:Date.now()}:stored&&recall(stored)
         if(stopped||key!==viewKey()||revision!==epoch)return
         blank=!cached?.updatedAt
-        if(cached?.updatedAt){raw=unfinished(visibleRows(cached.rows,Date.now(),false));saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions,cached.seen]),at:Date.now()}}
+        if(cached?.updatedAt){raw=unfinished(visibleRows(cached.rows,Date.now(),false));if(!live)saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions,cached.seen]),at:Date.now()}}
         // 首次切到全部主机还没有快照：手上的行本来就在范围内，先留着，不然要空白到本机冷扫描读完。
         else if(key==='all')raw=before
         snapshot={rows:raw,sessions:setSessions(cached?.sessions??(key==='all'?beforeSessions:undefined),0),warnings:cached?.warnings??[],limits:cached?.limits,behind:cached?.behind,seen:cached?.seen,fromCache:!blank,enriching:true,updatedAt:Date.now()}

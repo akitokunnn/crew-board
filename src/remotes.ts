@@ -34,6 +34,8 @@ type Host = {
   suspect?: boolean
   /** 退避从这个时刻算。slowRounds 不为 0 时命令一条一条发，单条等得更久。 */
   tried: number; misses: number; slowRounds: number
+  /** 最近一轮什么都没读到，而且是被明确拒绝，不是没回应：可能已解除配对。 */
+  refused?: boolean
 }
 /** 一轮读取里命令的下场。迟到的回调只写自己那一轮，不碰 Host。 */
 type Round = { ok: number; failed: number; lost: number; skipped?: boolean; slowest: number; down?: unknown; probe?: Promise<unknown> }
@@ -105,7 +107,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     if (!fresh && started - h.tried < Math.max(step(SLOW_GAP, slow), was === 'offline' ? longAway(h.at) ? LONG_RETRY : step(RETRY, h.misses) : gap)) return
     const log = (text: string) => orca.log(`[crew] environment ${environment} (${nameOf(environment)}) ${text}`)
     const offline = (error: unknown) => {
-      Object.assign(h, { state: 'offline', current: false, suspect: false, warnings: [], tried: started, misses: h.misses + 1, slowRounds: 0 })
+      Object.assign(h, { state: 'offline', current: false, suspect: false, warnings: [], tried: started, misses: h.misses + 1, slowRounds: 0, refused: !isNoReply(error) })
       warned.delete(environment)
       if (was !== 'offline') log(`unreachable: ${message(error)}`)
     }
@@ -129,7 +131,8 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     if (said !== (warned.get(environment) ?? '')) { warned.set(environment, said); if (said) log(`warnings: ${said}`) }
     if (!!h.slowRounds !== !!slow) log(h.slowRounds ? 'slow: a command got no reply' : 'answers normally again')
     // 对方每条都报错，等于什么都没读到：已经算连不上的，读到东西才算恢复。
-    if (!r.lost && (!result || !r.ok && r.failed)) { if (was !== 'offline') h.state = 'unread'; return }
+    h.refused = !r.lost && (!result || !r.ok && r.failed > 0)
+    if (h.refused) { if (was !== 'offline') h.state = 'unread'; return }
     h.state = r.lost ? 'slow' : 'ok'
     if (result && (!r.lost || h.at === undefined)) h.data = { ...result, rows: result.rows.map(tag), sessions: result.sessions?.map(tag), limits: result.limits?.map(prefix) }
     if (r.lost) return
@@ -149,6 +152,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
         seeding.set(environment, Promise.resolve())
       }
     },
+    refused: (environment: string) => !!hosts.get(environment)?.refused,
     /** 刚从别处得知它有回应：下一轮不等退避。 */
     answered(environment: string) { host(environment).tried = 0 },
     /** 同一台主机只跑一轮。手动刷新时已有一轮在跑，结束后补一次，多次点击合成一次。 */
