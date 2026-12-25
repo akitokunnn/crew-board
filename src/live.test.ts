@@ -322,22 +322,37 @@ test('会话列表里没有这个 worker 时，按 worker-list 写的本轮状�
   o.workers=['done','working','waiting'].map(id=>active(id,`s-${id}`,{projection:{stage:{activity:id}}}))
   assert.deepEqual((await load()).rows.map(r=>[r.id,r.status]),[['done','idle'],['working','working'],['waiting','waiting-person']])
 })
+/** 挂上真的 worker；stored 是存盘，关掉时写回，再挂一次就是重启。 */
+async function mountStored(s:Source,stored:Record<string,unknown>){
+  const main=createWorker({...s,localRows:undefined},{files:[],localMs:3600000,recheckMs:60000}),host=mockHost({results:{'statusBar.update':{ok:true},'workspace.list':{workspaces:[]}} as never,storage:{...stored} as never})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host}),history=()=>((host.data().storage['board.history.v1']??[]) as {id:string}[]).map(r=>r.id)
+  return {refresh:async()=>{await w.request('board.refresh');for(let i=0;i<4;i++){await tick();await new Promise(r=>setTimeout(r,5))}},history,close:async()=>{Object.assign(stored,host.data().storage);await w.deactivate()}}
+}
 test('续派顶掉的旧派活补到结束时间就当场进历史；还没补到就重启，重启后接着补',async()=>{
   const t=Date.now(),{o,source}=fake(()=>t),stored:Record<string,unknown>={}
-  const mount=async(s:Source)=>{
-    const main=createWorker({...s,localRows:undefined},{files:[],localMs:3600000,recheckMs:60000}),host=mockHost({results:{'statusBar.update':{ok:true},'workspace.list':{workspaces:[]}} as never,storage:{...stored} as never})
-    const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host}),history=()=>((host.data().storage['board.history.v1']??[]) as {id:string}[]).map(r=>r.id)
-    return {refresh:async()=>{await w.request('board.refresh');for(let i=0;i<4;i++){await tick();await new Promise(r=>setTimeout(r,5))}},history,close:async()=>{Object.assign(stored,host.data().storage);await w.deactivate()}}
-  }
   const ended=(id:string)=>({dispatch:{status:'completed',completedAt:new Date(id==='d2'?t-1000:t-2000).toISOString()}})
   o.works.b=[work('d1',{startedAt:t-9000})];o.agents=[chat('s')];o.workers=[active('d1','s')]
-  const a=await mount(source);await a.refresh()
+  const a=await mountStored(source,stored);await a.refresh()
   o.works.b=[work('d2',{startedAt:t-1500})];o.workers=[active('d2','s')];o.show=async id=>id==='d1'?ended(id):{}
   await a.refresh();assert.deepEqual(a.history(),['d1'],'不用再读一轮')
   o.works.b=[work('d3',{startedAt:t-500})];o.workers=[active('d3','s')];o.fail=args=>args.includes('d2')
   await a.refresh();assert.deepEqual(a.history(),['d1']);await a.close()
   const next=fake(()=>t);Object.assign(next.o,{works:o.works,agents:o.agents,workers:o.workers,show:async(id:string)=>id==='d2'?ended(id):{}})
-  const b=await mount(next.source);await b.refresh();assert.deepEqual(b.history(),['d2','d1']);await b.close()
+  const b=await mountStored(next.source,stored);await b.refresh();assert.deepEqual(b.history(),['d2','d1']);await b.close()
+})
+test('旧派活的详情还没读回来就被续派：旧结果先到、后到，它的完成历史都补得上，重启后也在',async()=>{
+  for(const late of [false,true]){
+    let t=Date.now(),answer=()=>{},asked=0;const {o,source}=fake(()=>t),stored:Record<string,unknown>={},running={dispatch:{status:'dispatched'},terminalResource:{endpointIncarnation:'structured:s'}}
+    o.works.b=[work('d1',{startedAt:t-15000})];o.agents=[chat('s')];o.workers=[active('d1','s')]
+    o.show=async id=>id==='d2'?{dispatch:{followUpOf:'d1'}}:++asked===1?new Promise(r=>{answer=()=>r(running)}):{dispatch:{status:'completed',completedAt:new Date(t-3000).toISOString()}}
+    const a=await mountStored(source,stored);await a.refresh();assert.equal(asked,1)
+    if(!late){answer();await tick()}
+    t+=10000;o.works.b=[work('d2',{startedAt:t-1000})];o.workers=[active('d2','s')];await a.refresh()
+    if(late){answer();await tick()}
+    t+=10000;await a.refresh();assert.deepEqual(a.history(),['d1'],late?'旧结果后到':'旧结果先到');await a.close()
+    const next=fake(()=>t);Object.assign(next.o,{works:o.works,agents:o.agents,workers:o.workers,show:o.show})
+    const b=await mountStored(next.source,stored);await b.refresh();assert.deepEqual(b.history(),['d1']);await b.close()
+  }
 })
 const inTeam={preamble:'=== TASK ===\nWar: 20260101-0900-demo 演示'}
 test('续派的详情没读到时先不断定归属，读到后沿续派链认出 War Room；任务书不重读',async()=>{

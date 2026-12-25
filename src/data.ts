@@ -328,13 +328,14 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const findWorkspace=workspaceIndex(workspaces),agentBySession=new Map(agents.map(a=>[a.orcaSessionId,a]))
       // 每条派活只有一份，显示、去重和补详情都从这里出。补到详情后会变，每次现算。
       const left=({bot,work:w}:Task):Left=>({bot:bot.id,at:now,work:{id:w.id,dispatchId:w.dispatchId,title:w.title,agent:w.agent,state:w.state,startedAt:w.startedAt,workspace:w.workspace,source:w.source}})
+      const merged=()=>mergeTasks(contexts,id=>byDispatch.has(id),id=>details.get(id)?.value?.dispatch?.followUpOf)
+      const endOf=(id:string)=>date(details.get(id)?.value?.dispatch?.completedAt),gaveUp=(x:Left)=>(x.asked??0)>=5
+      // 只读 replaced，不增删：上一轮的补读还没收尾时也会来拼，它手上的列表已经过时。
       const roster=():Task[]=>{
-        const {tasks,superseded}=mergeTasks(contexts,id=>byDispatch.has(id),id=>details.get(id)?.value?.dispatch?.followUpOf),ids=new Set(tasks.map(x=>x.work.dispatchId))
-        for(const x of superseded)if(!replaced.has(x.work.dispatchId))replaced.set(x.work.dispatchId,left(x))
+        const {tasks}=merged(),ids=new Set(tasks.map(x=>x.work.dispatchId))
         for(const [id,x] of replaced){
-          const d=details.get(id)?.value?.dispatch,at=date(d?.completedAt),context=contexts.find(c=>c.bot.id===x.bot);seen.add(id)
-          if(ids.has(id)||now-(at??x.at)>=DAY)replaced.delete(id)
-          else if(at&&context)tasks.push({bot:context.bot,chatByTitle:context.chatByTitle,work:{...x.work,idle:undefined,state:isSettled(d?.status)?d!.status!:'completed'},item:[...context.linked.values()].find(l=>l.link.ref===id||l.link.latest===id)?.item})
+          const d=details.get(id)?.value?.dispatch,at=endOf(id),context=contexts.find(c=>c.bot.id===x.bot);seen.add(id)
+          if(at&&context&&!ids.has(id)&&now-at<DAY)tasks.push({bot:context.bot,chatByTitle:context.chatByTitle,work:{...x.work,idle:undefined,state:isSettled(d?.status)?d!.status!:'completed'},item:[...context.linked.values()].find(l=>l.link.ref===id||l.link.latest===id)?.item})
         }
         return tasks
       }
@@ -428,6 +429,10 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         if(war!==undefined){wars.set(id,war);got=true}
         return war
       }
+      // 最新的列表读齐了，待追查的只在这里增删。
+      const latest=merged(),present=new Set(latest.tasks.map(x=>x.work.dispatchId))
+      for(const x of latest.superseded)if(!replaced.has(x.work.dispatchId))replaced.set(x.work.dispatchId,left(x))
+      for(const [id,x] of replaced)if(present.has(id)||gaveUp(x)||now-(endOf(id)??x.at)>=DAY)replaced.delete(id)
       const tasks=roster(),found=new Set(tasks.map(x=>x.work.dispatchId))
       // 续派后 bot work list 只留新的一条，旧的就这样不见了。没读到新列表的 bot 不算。
       const fresh=new Set(contexts.filter(c=>!c.reused).map(c=>c.bot.id))
@@ -474,11 +479,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           await Promise.all([(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))&&lookup(id,settled,true),(!settled||ended)&&warOfDispatch(id)])
           await inheritedLaunch(details.get(id)?.value,x=>lookup(x,true))
         }
-        for(const [id,x] of replaced)if(!stale()&&!date(details.get(id)?.value?.dispatch?.completedAt)){
+        for(const [id,x] of replaced)if(!stale()&&!endOf(id)&&!gaveUp(x)){
           const old=details.get(id),value=await lookup(id,true,true)
           // 没读到的下一轮再读。读到了还没写结束的，可能只是记得晚，多问几轮，一直没结束就不算。
           if(value===old?.value){if(old)details.set(id,old);else details.delete(id)}
-          else if(!date(value?.dispatch?.completedAt)&&(x.asked=(x.asked??0)+1)>=5)replaced.delete(id)
+          else if(!endOf(id))x.asked=(x.asked??0)+1
         }
         if(local&&!stale())await findReports(ask,roster().filter(x=>isSettled(x.work.state)).map(({work:w,link})=>({id:w.dispatchId,at:link?.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)})))
         // 读到详情后才分得清的主会话，这时再问一次标题。
