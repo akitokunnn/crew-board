@@ -475,6 +475,21 @@ test('待答事项被挤到 100 条以外：总数对不上才多查一次待答
   o.items.b=[...o.items.b.slice(0,-1),{...ask,status:'in_progress',question:null}];o.calls.length=0
   assert.deepEqual(await asks(),[['忙','Bot b · 忙',false]]);assert.equal(count('item'),1)
 })
+test('待答事项以最新读到的为准：答完的不因补查失败又冒出来，补查读到空的也算数',async()=>{
+  const {o,load}=fake(),chatOf=(id:string)=>({id,title:id,kind:'chat'}),done=(number:number)=>({number,title:`事 ${number}`,status:'done',question:null,chat:chatOf('别处'),links:[],updatedAt:T0})
+  const ask=(number:number,id:string)=>({number,title:`问 ${number}`,status:'needs_you',question:{text:'选哪个？'},chat:chatOf(id),links:[],updatedAt:T0-9}),page=Array.from({length:100},(_,i)=>done(i+10))
+  const asks=async()=>(await load()).sessions!.filter(s=>s.asks).map(s=>s.id)
+  o.agents=[chat('甲'),chat('乙')];o.items.b=[...page,ask(1,'甲')]
+  assert.deepEqual(await asks(),['甲'])
+  o.items.b=page;assert.deepEqual(await asks(),[])
+  o.items.b=[...page,ask(2,'乙')];o.fail=args=>args.includes('--status')
+  assert.deepEqual(await asks(),[]);assert.ok((await load()).warnings.some(w=>w.includes('暂时看不全')))
+  o.fail=()=>false;assert.deepEqual(await asks(),['乙'])
+  // 首页有一条、后面有一条，都答完后普通列表一直读不到，补查读到空的。
+  o.items.b=[ask(3,'甲'),...page,ask(2,'乙')];assert.deepEqual(await asks(),['甲','乙'])
+  o.items.b=page;o.fail=args=>args[1]==='item'&&!args.includes('--status')
+  assert.deepEqual(await asks(),[])
+})
 test('派活列表第一次就没读到：已读到的事项和聊天归属留着，聊天照样带记号',async()=>{
   const {o,load}=fake()
   o.agents=[chat('忙')];o.works.b=[work('d1',{source:{title:'忙'}})]

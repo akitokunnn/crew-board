@@ -248,12 +248,14 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             // 事项按最近动静排，久没动的待答问题会被挤出这一页；总数对不上才另查一次，只补待答的聊天。
             let waiting=i.items.filter(x=>x.status==='needs_you')
             if((i.counts?.needs_you??0)>waiting.length){
-              const more=await list<{items:Item[]}>('bot','item','list','--bot',bot.id,'--status','needs_you','--limit',String(LIMIT)).then(r=>r.items,e=>{if(last.waiting)reuse(e);else fail(e,`${bot.name}${t('：')}${t('暂时看不全谁在干、谁在等你、谁卡住')}`,warnings);return last.waiting})
+              const more=await list<{items:Item[]}>('bot','item','list','--bot',bot.id,'--status','needs_you','--limit',String(LIMIT)).then(r=>r.items,e=>{if(last.waiting?.length)reuse(e);else fail(e,`${bot.name}${t('：')}${t('暂时看不全谁在干、谁在等你、谁卡住')}`,warnings);return undefined})
+              // 查到就以它为准（空的也算）；没查到才在这一页之外沿用上次的。
+              waiting=more??[...waiting,...(last.waiting??[]).filter(x=>!i.items.some(y=>y.number===x.number))]
               if(more){
-                lastLists.set(bot.id,{...lastLists.get(bot.id),waiting:more});waiting=[...waiting,...more.filter(x=>!i.items.some(y=>y.number===x.number))]
                 for(const {chat} of more)if(sessionChat(chat))chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
               }
             }
+            lastLists.set(bot.id,{...lastLists.get(bot.id),waiting})
             for(const x of waiting)if(x.question&&sessionChat(x.chat))asks.add(x.chat.id)
             // 派活没读到就到此为止，这个 bot 的事项和聊天归属已经记下了。
             if(lost)throw lost.error
