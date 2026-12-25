@@ -109,9 +109,12 @@ export function stateText(row:BoardRow,now=Date.now()){
   if(row.status==='working')return quiet>=QUIET?`${label} ${shortAge(quiet)}${tr('没动')}`:label
   return row.status==='waiting-person'||row.status==='waiting-coordinator'||row.status==='idle'?`${label} ${shortAge(quiet)}`:label
 }
+// 没结束的行状态写最前；模型名已经说明是 Claude 时不再写一遍。
 export function metadata(row:BoardRow,now=Date.now()){
-  const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent
-  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):row.status==='last-seen'?'':elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
+  const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent,done=row.status==='done',lead=row.lead&&row.group
+  const time=lead||row.status==='last-seen'?'':done?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now)
+  const claude=row.agent==='claude'&&row.model.startsWith('claude-'),model=claude?row.model.slice(7):row.model,state=stateText(row,now)
+  return [...done||lead?[!claude&&type,row.lead&&tr('领头'),time,state]:[state,time,!claude&&type],model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
 }
 export function formatTokens(tokens?:number){
   if(tokens===undefined)return ''
@@ -119,7 +122,7 @@ export function formatTokens(tokens?:number){
 }
 export function rowTooltip(row:BoardRow){
   const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{idle:tr('○ 空闲（本轮已停，任务未结算）'),stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 等待协调 AI 回复'),working:tr('● 进行中'),'last-seen':tr('○ 上次看到的状态（这台机器现在读不到）'),done:tr('✓ 已完成')}[row.status]
-  return [meaning,row.status==='idle'&&[metadata(row),formatTokens(row.tokens)].filter(Boolean).join(' · '),row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
+  return [meaning,row.status!=='done'&&[metadata(row),formatTokens(row.tokens)].filter(Boolean).join(' · '),row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
 }
 const subagentTone={...tone,done:'neutral'} as const
 export function subagentText(s:Subagent,now=Date.now()){
@@ -139,7 +142,7 @@ function TaskRow({row}:{row:BoardRow}){
       <Box width={24} shrink={false}/>
       <Box grow minWidth={0} gap="none">
         <Text muted size="xs">{idle?stateText(row,read(clock)):metadata(row,read(clock))}</Text>
-        {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&!idle&&<Text muted size="xs">{tokens}</Text>}
+        {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&row.status==='done'&&<Text muted size="xs">{tokens}</Text>}
         {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
         {row.subagents?.map(s=><Text key={s.id} tone={s.outcome==='aborted'?'warning':subagentTone[s.status]} muted={s.status==='done'||s.status==='idle'||s.status==='last-seen'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
       </Box>

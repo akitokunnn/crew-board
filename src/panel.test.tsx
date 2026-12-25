@@ -13,7 +13,7 @@ test('刚开始的派活不用等分钟时钟就显示用时',async()=>{
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>fixture}}),locale:'zh-CN'})
   const row={...fixture.rows[2],agent:'codex',model:'',effort:'',startedAt:Date.now()+1000}
   await view.post('board.changed',{updatedAt:row.startedAt+3000,rows:[row]})
-  assert.ok(view.find({text:'Codex · 3秒 · 在干'}));await view.unmount()
+  assert.ok(view.find({text:'在干 · 3秒 · Codex'}));await view.unmount()
 })
 test('筛选聊天、点击任务、打开报告与实时更新',async()=>{
   let opened=''
@@ -41,7 +41,8 @@ test('时长从开始到结束；缺失项和 standard 省略，fast 和 tokens 
   assert.equal(panel.metadata(row,999999),'Claude · 3分')
   assert.equal(panel.metadata({...row,durationKnown:false},999999),'Claude')
   assert.equal(panel.metadata({...row,speed:'fast',effort:'high',model:'opus'},999999),'Claude · 3分 · opus · high · fast')
-  assert.equal(panel.metadata({...row,status:'working',startedAt:1000,tokens:undefined},61000),'Claude · 1分 · 在干')
+  assert.equal(panel.metadata({...row,status:'working',startedAt:1000,tokens:undefined},61000),'在干 · 1分 · Claude','读不到模型名时留着 Claude')
+  assert.equal(panel.metadata({...row,status:'working',startedAt:1000,model:'claude-opus-5-6',effort:'medium'},61000),'在干 · 1分 · opus-5-6 · medium')
   assert.equal(panel.formatTokens(999),'999 tokens');assert.equal(panel.formatTokens(270900),'270.9k tokens');assert.equal(panel.formatTokens(1430000),'1.43m tokens');assert.equal(panel.formatTokens(undefined),'')
   assert.equal(panel.formatTokens(999949),'999.9k tokens');assert.equal(panel.formatTokens(999950),'1.00m tokens');assert.equal(panel.formatTokens(999999),'1.00m tokens')
 })
@@ -49,7 +50,7 @@ test('dispatch 与 Orca 派活共享进行中，显示独立 tokens 和可能中
   const {tokens:_,...base}=fixture.rows[0]
   const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[{...base,id:'d',agent:'dispatch·codex',title:'外派任务',progress:'可能已中断',tokens:1430000},fixture.rows[2]]})}})
   const view=await mount(panel,{host,locale:"zh-CN"})
-  assert.ok(view.find({text:'外派任务'}));assert.ok(view.find({text:'Integration check'}));assert.ok(view.find({text:'1.43m tokens'}));assert.ok(view.find({text:'↳ 可能已中断'}))
+  assert.ok(view.find({text:'外派任务'}));assert.ok(view.find({text:'Integration check'}));assert.equal(view.find({text:'1.43m tokens'}),null,'没结束的行 tokens 在悬停里');assert.ok(panel.rowTooltip({...base,tokens:1430000}).includes('1.43m tokens'));assert.ok(view.find({text:'↳ 可能已中断'}))
   assert.ok(view.find({text:'↳ 全量构建中，无冲突'}))
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
@@ -461,7 +462,7 @@ test('连不上的机器：一条提示写明哪台、多久前的数据；它�
   assert.equal(view.findAll({type:'Callout'}).length,1)
   assert.ok(view.find({text:'Studio 连不上，显示的是 12分前的数据，恢复后自动更新'}))
   assert.ok(groupBox(view,'Studio','12分前的数据'));assert.equal(groupBox(view,'Studio','在干'),null)
-  assert.ok(panel.metadata(old).endsWith('上次看到：在干 · gpt-6.2-sol · high'));assert.ok(view.find({text:'○ 审查 · 状态未知'}))
+  assert.ok(panel.metadata(old).startsWith('上次看到：在干 · Codex · gpt-6.2-sol · high'));assert.ok(view.find({text:'○ 审查 · 状态未知'}))
   await view.post('board.changed',{...data,updatedAt:now+1,behind:[{host:'env',name:'Studio',at:now-12*60000,offline:false}]})
   assert.equal(view.findAll({type:'Callout'}).length,0,'只是还没读完，不当警告')
   assert.ok(view.find({text:'Studio 读取较慢，先显示 12分前的数据'}))

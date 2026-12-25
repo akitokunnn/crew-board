@@ -35,7 +35,7 @@
 - **Everyone on one screen.** Orca bot workers, Codex, Claude Code and Gemini CLI runs, and the subagents they start.
 - **Trouble comes first.** Agents that are stuck or waiting for you are highlighted and listed first.
 - **All your machines.** See this computer and every paired Orca server together by default.
-- **The details that matter.** Model, reasoning effort, running time, tokens and latest progress on each row. Click a title to jump to the agent, or **Report** to read what it delivered.
+- **The details that matter.** Status, running time, model, reasoning effort and latest progress on each row, plus tokens once it is done. Click a title to jump to the agent, or **Report** to read what it delivered.
 - **Read-only and private.** No telemetry, no uploads, no connections of its own.
 
 ## Install

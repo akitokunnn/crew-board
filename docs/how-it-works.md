@@ -50,8 +50,8 @@ The session that dispatched the members, or that announced the war, is its lead.
 
 ## What a row shows
 
-- Agent, running time, status, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them.
-- Tokens, the latest progress note, and the row's subagents.
+- Status, running time, agent, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them, and the agent is left out when the model name already says Claude.
+- The latest progress note and the row's subagents. Finished rows show tokens; on unfinished rows they are in the tooltip.
 - **Report** on finished rows. It opens the report file in Orca's editor when there is one inside an Orca workspace, opens a linked pull request in your browser, or shows the text in the panel.
 - An idle row shows only how long it has been idle, its latest progress and its subagents. Hover for the rest.
 - Click the title to jump to the agent's terminal or workspace.
