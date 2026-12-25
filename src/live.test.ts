@@ -370,3 +370,27 @@ test('停用或切走后不再发补读命令，读到一半切走也不开始�
   here=true;await load({wanted});await tick()
   assert.deepEqual(o.calls.filter(a=>a[1]==='worker-show').map(a=>a[3]),['a','first','b','c'])
 })
+test('本机同时跑的命令不超过 6 条，补详情让着列表；点击跳转不排队',async()=>{
+  let running=0,peak=0,hold=true;const calls:string[]=[],release:(()=>void)[]=[],ids=['a','b','c']
+  const read=(async(...args:string[])=>{
+    const key=args.slice(0,2).join(' ');calls.push(key);peak=Math.max(peak,++running)
+    try{
+      if(hold)await new Promise<void>(r=>release.push(r))
+      if(key==='bot list')return {bots:ids.map(id=>({id,name:id}))}
+      if(key==='agent list')return {agents:[chat('s')]}
+      if(key==='bot work')return {items:ids.map(id=>work(`${args[4]}-${id}`))}
+      if(key==='orchestration worker-list')return {workers:[]}
+      return {items:[],worktrees:[]}
+    }finally{running--}
+  }) as typeof cli
+  const source=createSource(read,()=>T0,{load:async(_n,_w,rows)=>rows}),api=orca(),step=async()=>{release.splice(0).forEach(f=>f());await tick(5)}
+  const first=source.load(api);await tick(5)
+  while(!calls.some(c=>c==='orchestration worker-show'))await step()
+  await first;peak=0;calls.length=0
+  const second=source.load(api);await tick(5)
+  assert.deepEqual([running,calls.length],[6,4],'补详情的两条还在跑，新列表先发四条')
+  const jump=source.open(api,{...fixture.rows[2],terminalHandle:'t',terminalId:undefined});await tick(5)
+  assert.equal(calls.at(-1),'terminal switch');assert.equal(running,7)
+  hold=false;await step();assert.equal(await jump,'worker');await second
+  assert.equal(calls.indexOf('orchestration worker-show')>calls.lastIndexOf('bot item'),true)
+})

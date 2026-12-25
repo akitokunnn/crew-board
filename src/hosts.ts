@@ -4,6 +4,7 @@ import { cli, cliOn, isNoReply } from './cli'
 import { CORE_KEY } from './cache'
 import { createSource, type LoadOptions, type Source, type SourceResult } from './data'
 import type { HostMode, HostView } from './protocol'
+import { localQueue } from './queue'
 import { createRemotes, message, unreachableBots } from './remotes'
 import { t } from './i18n'
 
@@ -31,7 +32,7 @@ const REFOCUS_GAP = 60000
 // 很慢的机器单条命令等这么久；平时 20 秒（见 cli.ts）。
 const PATIENT = 60000
 
-export function createHostsSource(make = (environment: string, read: typeof cli): Source => environment === LOCAL ? createSource() : remoteSource(environment, read), givenCli?: typeof cli, localName = hostname(), graceMs = GRACE, remoteGapMs = REMOTE_GAP): HostsSource {
+export function createHostsSource(make = (environment: string, read: typeof cli): Source => environment === LOCAL ? createSource(undefined, undefined, undefined, undefined, localQueue) : remoteSource(environment, read), givenCli?: typeof cli, localName = hostname(), graceMs = GRACE, remoteGapMs = REMOTE_GAP): HostsSource {
   let focus=0
   const readCli = givenCli ?? cliOn()
   // names：最近一次读成功的配对列表；还没读到过就没有。
@@ -43,7 +44,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   let asked = 0, listed = 0, listedAt = 0
   // 读成功才知道谁解除了配对：它的数据、记住的工作区一起作废。
   const environments = async () => {
-    const turn = ++asked, { environments } = await readCli<{ environments: { id: string; name: string }[] }>('environment', 'list')
+    const turn = ++asked, { environments } = await localQueue(() => readCli<{ environments: { id: string; name: string }[] }>('environment', 'list'))
     if (turn < listed) return
     listed = turn; listedAt = Date.now()
     const paired = names = new Map(environments.map(e => [e.id, e.name]))
@@ -68,7 +69,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   const readLocal = async (orca: OrcaWorkerApi, first?: (data: SourceResult) => Promise<void>, options?: LoadOptions) => {
     const run = queue.then(() => local().load(orca, first, { ...options, covered: mode === 'all' ? [...names?.values() ?? []] : undefined }))
     queue = run.catch(() => {})
-    const [result] = await Promise.all([run, options?.rebuild ? undefined : remotes.learnLocal(LOCAL)])
+    const [result] = await Promise.all([run, options?.rebuild ? undefined : localQueue(async () => remotes.learnLocal(LOCAL), true)])
     latest = result
   }
   const viewKey = () => mode === 'all' ? 'all' : current === LOCAL ? '' : current
