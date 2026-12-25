@@ -26,6 +26,8 @@ const step = (gaps: number[], n: number) => n ? gaps[Math.min(n, gaps.length) - 
  */
 type Host = {
   state: 'unread' | 'ok' | 'slow' | 'offline'; data?: SourceResult; at?: number; warnings: string[]
+  /** data 是这次启动后读全的，之后也没断过：最近几分钟内可以当现在的。存盘恢复的、掉过线的，再读全之前只当上次看到。 */
+  current?: boolean
   /** 上次关掉时就连不上：先探测，有回应再读全套。 */
   suspect?: boolean
   /** 退避从这个时刻算。slowRounds 不为 0 时命令一条一条发，单条等得更久。 */
@@ -99,7 +101,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     if (!fresh && started - h.tried < Math.max(step(SLOW_GAP, slow), was === 'offline' ? longAway(h.at) ? LONG_RETRY : step(RETRY, h.misses) : gap)) return
     const log = (text: string) => orca.log(`[crew] environment ${environment} (${nameOf(environment)}) ${text}`)
     const offline = (error: unknown) => {
-      Object.assign(h, { state: 'offline', suspect: false, warnings: [], tried: started, misses: h.misses + 1, slowRounds: 0 })
+      Object.assign(h, { state: 'offline', current: false, suspect: false, warnings: [], tried: started, misses: h.misses + 1, slowRounds: 0 })
       warned.delete(environment)
       if (was !== 'offline') log(`unreachable: ${message(error)}`)
     }
@@ -127,7 +129,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     h.state = r.lost ? 'slow' : 'ok'
     if (result && (!r.lost || h.at === undefined)) h.data = { ...result, rows: result.rows.map(tag), sessions: result.sessions?.map(tag), limits: result.limits?.map(prefix) }
     if (r.lost) return
-    Object.assign(h, { at: Date.now(), suspect: false, misses: 0 })
+    Object.assign(h, { at: Date.now(), current: true, suspect: false, misses: 0 })
     if (was === 'offline') log('reachable again')
   }
 
@@ -159,12 +161,12 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     /** 面板要的都从记录推出来。pending：还在读，又什么都没有可显示。 */
     present(environment: string): { data?: SourceResult; warnings: string[]; behind?: Behind; at?: number; pending: boolean } {
       const h = host(environment), { state, at, data } = h, slow = state === 'slow'
-      const live = (state === 'ok' || slow) && isRecent(at)
-      const old = data && (at !== undefined ? { ...data, rows: recallRows(data.rows, () => at), sessions: recallSessions(data.sessions, () => at) }
+      const live = h.current && state !== 'unread' && isRecent(at)
+      const shown = live || !data ? data : at !== undefined ? { ...data, rows: recallRows(data.rows, () => at), sessions: recallSessions(data.sessions, () => at) }
         // 只读到一部分，状态拿不准，不算在干。
-        : slow ? { ...data, rows: data.rows.map(lastSeen), sessions: data.sessions?.map(lastSeenSession) } : undefined)
+        : slow ? { ...data, rows: data.rows.map(lastSeen), sessions: data.sessions?.map(lastSeenSession) } : undefined
       const behind = live && !slow || state === 'unread' && at === undefined ? undefined : { host: environment, name: nameOf(environment), at, offline: state === 'offline', ...slow && { slow } }
-      return { data: live ? data : old, warnings: h.warnings, behind, at, pending: !old && !behind && inflight.has(environment) }
+      return { data: shown, warnings: h.warnings, behind, at, pending: !shown && !behind && inflight.has(environment) }
     }
   }
 }

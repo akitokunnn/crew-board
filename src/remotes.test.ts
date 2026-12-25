@@ -352,3 +352,34 @@ test('跟随很慢的主机：刷新不等它整轮读完', async () => {
   assert.ok(Date.now() - started < 1000)
   gate.resolve(); await until(() => late.length > 0); assert.deepEqual(late[0].map(r => r.status), ['working'])
 })
+
+test('重启后还没读全、或掉线后还没读全：有命令超时时旧行仍是上次看到，不碰更新的完成记录', async () => {
+  const now = Date.now(), done = remote({ status: 'done', completedAt: now - 1000, at: now - 1000 })
+  const late: State['fail'] = cmd => cmd === 'agent list' ? timeout() : undefined
+  const room = studio({ fail: late }, new Map<string, unknown>([[ALL, snap(now - 10000, [remote(), remote({ id: 'e' })])], [HISTORY_KEY, [done]]])), { worker, stored, bars } = await board(room)
+  try {
+    await worker.request('board.refresh')
+    assert.deepEqual(statuses((await worker.request('board.get')).rows).filter(r => r[0] !== 'local'), [['e', 'last-seen', 'working']])
+    assert.equal(bars().at(-1)?.startsWith('1'), true); assert.deepEqual(stored()[HISTORY_KEY].map((r: BoardRow) => r.id), ['d'])
+  } finally { await worker.deactivate() }
+  const state = up(), { source, orca } = studio(state), row = async () => statuses((await source.load(orca, undefined, { fresh: true })).rows)[1][1]
+  assert.equal(await row(), 'working')
+  state.fail = late; assert.equal(await row(), 'working', '没断过，几分钟内照现在的')
+  state.fail = refused; assert.equal(await row(), 'last-seen')
+  state.fail = late; assert.equal(await row(), 'last-seen', '有回应但没读全，不算恢复')
+  state.fail = () => undefined; assert.equal(await row(), 'working')
+})
+
+test('沿用的旧数据照常显示，但不删也不加完成记录', async () => {
+  const row = remote(), done = remote({ status: 'done', completedAt: Date.now() - 1000 })
+  for (const [rows, history] of [[[row], [done]], [[done], []]]) for (const behind of [true, false]) {
+    const main = createWorker({ load: async () => ({ rows, warnings: [], behind: behind ? [{ host: 'env', name: 'Studio', at: Date.now(), offline: false, slow: true }] : [], observedAt: Date.now() }), open: async () => 'terminal', openPanel: async () => {} }, { files: [], localMs: HOUR })
+    const host = mockHost({ results: { 'statusBar.update': { ok: true } }, storage: json({ [HISTORY_KEY]: history }) as never }), worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
+    try {
+      await worker.request('board.refresh'); await new Promise(r => setTimeout(r, 20))
+      assert.deepEqual((await worker.request('board.get')).rows.map(r => r.status), rows.map(r => r.status))
+      const kept = (host.data().storage as Record<string, BoardRow[]>)[HISTORY_KEY].length
+      assert.equal(kept, behind ? history.length : 1 - history.length)
+    } finally { await worker.deactivate() }
+  }
+})

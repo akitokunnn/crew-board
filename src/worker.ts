@@ -52,12 +52,14 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status]),s.behind?.map(b=>[b.host,b.offline,b.slow]),Object.keys(s.seen??{})])
       // 只是上次看到的行，历史里已经记了完成，就以完成为准。
       const unfinished=(rows:BoardRow[])=>rows.filter(r=>r.status!=='last-seen'||!history.finished(r))
+      // behind 里的主机显示的是旧数据，不能拿来改历史。
+      const remember=(s:Snapshot)=>history.remember(s.rows.filter(r=>!r.host||!s.behind?.some(b=>b.host===r.host)))
       const useLocale=(locale:string)=>{lang=language(locale);setLanguage(locale)}
       const restored=(async()=>{
         // worker 问不到 Orca 的界面语言，只能记住面板上次报的，不然每次启动都先按系统语言来。
         const locale=await cacheGet<string>(orca.storage,LOCALE_KEY);if(locale)useLocale(locale)
         const stored=await cacheGet<Snapshot>(orca.storage,snapshotKey(viewKey()))??await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY),cached=stored&&recall(stored)
-        await history.remember(cached?.rows.filter(r=>!running(r))??[])
+        await remember({...cached,rows:cached?.rows.filter(r=>!running(r))??[],updatedAt:null})
         if(cached?.updatedAt){raw=unfinished(visibleRows(cached.rows,Date.now(),false));known=cached.sessions??[];snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions,cached.seen]),at:Date.now()}}
       })()
       void source.prepare?.(orca).catch(()=>{})
@@ -75,7 +77,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度或配对主机的读取时刻变化时最多每 saveMs 写一次。
       const notes=(r:SourceResult)=>({warnings:r.warnings,limits:r.limits,behind:r.behind,seen:r.seen})
       const save=async()=>{
-        void history.remember(snapshot.rows)
+        void remember(snapshot)
         const full=JSON.stringify([snapshot.rows,snapshot.sessions,snapshot.seen]),structure=structureOf(snapshot),now=Date.now()
         if(structure===saved.structure&&(full===saved.full||now-saved.at<saveMs))return
         const state=saved
