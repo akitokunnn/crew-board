@@ -17,9 +17,13 @@
 - **Subagents**: Claude Code's Agent tool and Codex's spawned agents. They are listed under the task that started them, including dispatched Claude Code and Codex runs, or under their chat when that chat is not a dispatched task. Running ones count as working. A Claude Code subagent that was stopped, by you or by its main session, shows as **Stopped** and counts as finished.
 - **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`).
 
+Session logs are read only from `~/.claude` and `~/.codex` on this computer. Subagents and tokens of sessions inside WSL, on SSH hosts, or under an extra Codex account added in Orca can be missing.
+
 The session scan still covers the latest 24 hours. Crew saves a local summary of each finished, failed or stopped task it sees, once per host and task. Idle and waiting tasks stay open. History keeps up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Crew does not rescan older logs to fill gaps after time offline.
 
 Expand **Completed** for today. **This week** groups results by day starting Monday in the viewer’s local time. You can also select any of the previous six dates. At midnight the view returns to today. History keeps report links, paths and titles and flags missing files. For older tasks and full inline reports, see Orca items.
+
+For each bot, only the latest 100 finished tasks and 100 items are checked. When that leaves out something from the last 24 hours, a muted line at the bottom of the expanded **Completed** says so. It does not affect **In progress** and is not shown as a warning.
 
 ## Grouping and order
 
@@ -50,8 +54,8 @@ The session that dispatched the members, or that announced the war, is its lead.
 
 - Agent, running time, status, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them.
 - Tokens, the latest progress note, and the row's subagents.
-- **Report** on finished rows. It opens the report file in Orca's editor when there is one inside an Orca workspace, opens a linked pull request in your browser, or shows the text in the panel.
-- Click the title to jump to the agent's terminal or workspace.
+- **Report** on finished rows. It opens a linked pull request in your browser, or the report file in Orca's editor when the file is inside an Orca workspace. For a file elsewhere it shows the path. With no file, it shows the text in the panel.
+- Click a title to open the agent's terminal or workspace. A dispatched run opens only when its folder is an Orca workspace. Subagent lines are not clickable.
 
 The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.
 
@@ -62,13 +66,31 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 - Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. These reads are at least 10 seconds apart, and in **All hosts** each paired computer is read at most about every 25 seconds. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%/orca` on Windows and `~/Library/Application Support/orca` on macOS; where they are not found, as on Linux, Crew reads Orca every 30 seconds instead.
 - On Windows and macOS it also watches the Claude Code and Codex session folders, so new subagents appear at once. A 30-second scan covers missed or unsupported notifications.
 - The refresh button at the top right re-reads everything in the current view: every host, the bot list, worker states and sessions. After a failed read it retries.
-- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back.
+- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back. In **All hosts**, paired hosts have their own notice (see below), so Crew neither repeats the warning nor re-reads for them.
+
+### Machines that are offline
+
+- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A round in which no command gets a reply is shown the same way. When only some commands time out, see [Machines that respond slowly](#machines-that-respond-slowly).
+- The panel shows a single notice: which machine is offline and when its data was last updated. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
+- From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back; the notice and the old rows stay until new data has actually been read. The refresh button retries at once, or right after a probe that is already running.
+- Once its data is 3 hours old, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. A War Room that loses members this way does not count as completed until they are seen to end. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
+- The log gets one line when a machine goes offline and one when it is back.
+- The time each machine was last read is saved on its own. After a restart or a host switch, a machine that has not been read yet shows its saved rows in the same way. One that was offline when Orca closed is probed first and read only if it answers.
+- Old data never changes the record of finished work. A task leaves **Completed** only when a new read shows it working again.
+- In follow mode, if the workspace you selected may be on a machine that did not answer, Crew looks for it again every minute, or at once when you press refresh, and switches when it is found.
+
+### Machines that respond slowly
+
+- When only some commands to a paired machine get no reply in a round, one muted line says so: "X is responding slowly; some data is from N ago". There is no warning per command. What was read updates as usual. What was not keeps its previous data: unfinished rows read **Last seen: Working**, are left out of the working counts, and are withdrawn after 3 hours. The status bar shows `*`.
+- Crew then sends that machine one command at a time and waits 1 minute before reading it again, or 2 minutes from the second such round on. If nothing has replied after 4 commands, the rest of that round is skipped.
+- One round in which everything replies restores the normal pace. The refresh button reads at once.
+- An error the machine actually reports, such as a bot that does not exist, still gets its own warning.
 
 ## Following hosts
 
 - **All hosts** (the default) shows this machine plus every paired server, and counts their workers and main sessions together, in the status bar too. **Follow current host** shows only the host of the workspace or bot you selected, and the title carries its name. It returns to **All hosts** when Orca restarts.
 - Machines are named by the device name each Orca reports (`orca host name`), not by the address a server was paired under. Only when that cannot be read does Crew use the saved environment name.
-- In **All hosts** every host is read in parallel. The last snapshot shows at once; a host that is slow or offline keeps its previous data with a note and fills in when it answers.
+- In **All hosts** every host is read in parallel. The last snapshot shows at once; a slow host keeps its previous data and fills in when it answers. For one that is offline, see [Machines that are offline](#machines-that-are-offline).
 - A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server it is paired with. On a client paired with a server, the client's own Crew runs, not the one installed on the server.
 - Selecting a bot opens its home folder workspace, so selecting a bot and selecting a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca).
 - In practice the list a plugin gets holds only this machine's workspaces. When the id is not there, Crew asks each paired server with `orca worktree show --worktree id:<id> --environment <environment id>`, follows the one that has it and remembers the answer. Each switch writes one `[crew] workspace.changed …` line to `orca plugin logs akitokunnn.crew-board`.
@@ -98,7 +120,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | `~/.claude/projects`, `~/.codex/sessions` | Recognise dispatched runs and subagents from the last 24 hours and count tokens. Read incrementally by file offset |
 | `~/.codex/session_index.jsonl` | Codex chat titles. A chat with no title there gets a short one from its first message: the first heading, or the first line |
 | `~/.claude/sessions` | Whether the Claude Code process behind a quiet subagent is still alive |
-| Brief and log files of dispatched runs | War Room line, progress, result and tokens. To tell which session a launcher started, Crew compares a digest of the brief with the session's first message |
+| Brief, log and error log files of dispatched runs; for the final reply file (`_last.md`), only whether it exists and when it was written | War Room line, progress, result and tokens. To tell which session a launcher started, Crew compares a digest of the brief with the session's first message |
 | Orca's `orchestration`, `bot-work` and `bot-items` database files | Change time and size only (`stat`), to know when to refresh |
 
 ### Orca permissions
@@ -107,7 +129,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | --- | --- |
 | `workspace:read`, `agent:read` | List workspaces and agent activity |
 | `workspace:write` | Open a workspace, focus a terminal or open a report file, only when you click |
-| `storage:own` | Keep snapshots, history summaries, read positions and Orca details. The last two can be read again, so together they are kept to roughly 3 MiB by estimate. When the store is full they are dropped first, then snapshots of paired hosts you are not viewing, to make room for the current snapshot and history. A failed save is retried automatically, after 10 seconds at first and up to 5 minutes apart. The panel loads history separately when expanded |
+| `storage:own` | Keep snapshots, history summaries, the panel's language, read positions and Orca details. The last two can be read again, so together they are kept to roughly 3 MiB by estimate. When the store is full they are dropped first, then snapshots of paired hosts you are not viewing, to make room for the current snapshot and history. A failed save is retried automatically, after 10 seconds at first and up to 5 minutes apart. The panel loads history separately when expanded |
 
 Crew has no telemetry and makes no network requests of its own. It never runs dispatch commands, never edits your files and never changes Crew-Workflow's skills.
 

@@ -2,6 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createWorker, barText } from './worker'
 import { fixture } from './fixtures'
 import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
+import { language, setLanguage, t } from './i18n'
 import type { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { DAY, STUCK_AFTER, counts, visibleRows,type Snapshot } from './protocol'
@@ -187,14 +188,16 @@ function readerOf(state:{now:number;works:any[];inbox?:any;detail?:any;calls:str
 }
 const fakeOrca=()=>{const values=new Map<string,any>();return {storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[]})}} as unknown as OrcaWorkerApi}
 // 实机：配对期间 bot list 报过主机不可达，列表缓存 10 分钟还会持久化，主机恢复后警告一直不消；手动刷新也不重读。
-test('bot 列表：有主机不可达时警告写出主机名并每轮重读，恢复后下一轮警告消失；手动刷新不用缓存',async()=>{
+test('bot 列表：有主机不可达时给出主机名并每轮重读，恢复后下一轮消失；已知掉线的主机不为它重读；手动刷新不用缓存',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[]},read=readerOf(state)
   let unreachable:{name:string}[]=[{name:'test-node'}]
   const reader=(async(...args:string[])=>args.join(' ')==='bot list'?(state.calls.push(args),{bots:[{id:'b',name:'Bot'}],unreachable}):read(...args)) as typeof cli
   const source=createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca(),bots=()=>state.calls.filter(a=>a.join(' ')==='bot list').length
-  assert.deepEqual((await source.load(orca)).warnings,['1 个 bot 主机不可达，其数据未计入：test-node'])
+  assert.deepEqual((await source.load(orca)).unreachable,['test-node'])
+  await source.load(orca,undefined,{core:false,covered:['test-node']})
+  assert.equal(bots(),1,'已单独提示连不上的主机，不为它每轮完整重读')
   unreachable=[]
-  assert.deepEqual((await source.load(orca,undefined,{core:false})).warnings,[],'只补本机会话的一轮也要重读')
+  assert.deepEqual((await source.load(orca,undefined,{core:false})).unreachable,[],'只补本机会话的一轮也要重读')
   assert.equal(bots(),2)
   await source.load(orca);await source.load(orca,undefined,{core:false})
   assert.equal(bots(),2,'都可达时照旧用缓存')
@@ -224,11 +227,26 @@ test('完成超过 100 条但都在 24 小时外时不提示截断',async()=>{
   const now=Date.now(),old=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'旧',agent:'codex',state:'completed',startedAt:now-3*DAY-i}))
   const state={now:now-2*DAY,calls:[] as string[][],works:old}
   const result=await createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.deepEqual(result.warnings,[])
+  assert.deepEqual(result.limits,[])
   const recent=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'新',agent:'codex',state:'completed',startedAt:now-60000-i}))
   const warned=await createSource(readerOf({now,calls:[],works:recent}),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.ok(warned.warnings.some(w=>w.includes('最多检查')))
+  assert.ok(warned.limits?.some(w=>w.includes('最多检查')));assert.deepEqual(warned.warnings,[])
 })
+test('数量上限分开放：完成任务和报告关联的只影响已完成，Agent 列表受限影响进行中判断，仍是警告',async()=>{
+  const now=Date.now(),read=readerOf({now,calls:[],works:[]})
+  const reader=(async(...args:string[])=>args[1]==='item'?{items:[{number:1,title:'事项',links:[],updatedAt:now}],nextCursor:'x'}:args.join(' ')==='agent list'?{agents:[],truncated:true}:read(...args)) as typeof cli
+  const result=await createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
+  assert.deepEqual(result.limits,['Bot 历史报告关联限最新 100 条'])
+  assert.deepEqual(result.warnings,['Agent 列表受限，未返回的活动按未知处理'])
+})
+test('只有已完成的数量上限时，状态栏不带 *',async()=>{
+  const main=createWorker({load:async()=>({rows:[fixture.rows[2]],warnings:[],limits:['Bot 完成任务最多检查最新 100 条'],observedAt:Date.now()}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
+  const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{
+    for(let i=0;i<100&&(await worker.request('board.get')).updatedAt===null;i++)await new Promise(r=>setTimeout(r,10))
+    assert.equal((host.callsOf('statusBar.update').at(-1) as {text:string}).text,'1 在干')
+    assert.deepEqual((await worker.request('board.get')).limits,['Bot 完成任务最多检查最新 100 条'])
+  }finally{await worker.deactivate()}})
 test('core=false 只重读本机会话，不跑 Orca CLI',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'在干',agent:'codex',state:'working',startedAt:now-1000}]}
   let localLoads=0;const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>{localLoads++;return rows.map(r=>({...r,tokens:localLoads}))}})
@@ -330,7 +348,8 @@ test('远程行不会被本机同名终端事件改成等待',async()=>{
   try{
     await readySnapshot(()=>w.request('board.get'))
     await w.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
-    assert.equal((await w.request('board.get')).rows[0].status,'working')
+    const row=(await w.request('board.get')).rows[0]
+    assert.deepEqual([row.status,row.seen],['last-seen','working'])
   }finally{await w.deactivate()}
 })
 
@@ -476,4 +495,23 @@ test('主会话和 worker 都停在提示符时，仍在跑的后台子代理是
     await worker.emit('agent.status.changed',{...event,paneKey:'w',sessionId:'work',mainAgent:{state:'working',stateStartedAt:now+2},receivedAt:now+2})
     assert.equal(bar()?.text,'2 在干')
   }finally{await worker.deactivate()}
+})
+test('面板换了语言就重读并记住，下次启动先用它',async()=>{
+  const other=language()==='zh'?'en-US':'zh-CN',word=other==='zh-CN'?'在干':'Working',loads:string[]=[]
+  const source={load:async()=>{loads.push(t('在干'));return {rows:[],warnings:[],observedAt:Date.now()}},open:async()=>'terminal' as const,openPanel:async()=>{}}
+  const start=async(storage:Record<string,any>)=>{const main=createWorker(source,{files:[]}),host=mockHost({results:{'statusBar.update':{ok:true}},storage});return {host,worker:await mountWorker({default:main.activate,deactivate:main.deactivate},{host})}}
+  const until=async(ok:()=>boolean)=>{for(let i=0;i<200&&!ok();i++)await new Promise(r=>setTimeout(r,10));assert.ok(ok())}
+  const system=language()
+  try{
+    const first=await start({})
+    await until(()=>loads.length>0)
+    await first.worker.request('board.locale',{locale:other} as never)
+    await until(()=>loads.at(-1)===word)
+    const count=loads.length;await first.worker.request('board.locale',{locale:other} as never)
+    await new Promise(r=>setTimeout(r,60));assert.equal(loads.length,count);assert.equal(first.host.data().storage['board.locale'],other);await first.worker.deactivate()
+    setLanguage(system);loads.length=0
+    const second=await start({'board.locale':other})
+    await until(()=>loads.length>0);assert.equal(loads[0],word)
+    assert.ok(second.host.callsOf('statusBar.update').every(c=>JSON.stringify(c).includes(word)));await second.worker.deactivate()
+  }finally{setLanguage(system)}
 })

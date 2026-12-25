@@ -1,8 +1,8 @@
 import { applyChildStates, localChildStates, paneState, createActivityReader, remoteChildren } from './activity'
 import { t } from './i18n'
-import { cli } from './cli'
+import { cli, isNoReply, isUnreachable } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { BoardRow, MainSession, Report, War } from './protocol'
+import type { Behind, BoardRow, MainSession, Report, War } from './protocol'
 import { warOf } from './war'
 import { DAY, STUCK_AFTER, activeStatus, isSettled, isWaiting, running } from './protocol'
 import { createDispatchReader } from './dispatch'
@@ -23,10 +23,11 @@ export type Workspace = { id: string; name: string; branch: string | null; path?
 export type TerminalAgent = { terminalId: string | null; sessionId?: string | null; state: string; stateStartedAt: number }
 export type History = { state?:string; entries?:{ kind:string; name?:string; state?:string }[]; limited?:boolean }
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
-export type SourceResult={rows:BoardRow[];warnings:string[];observedAt:number;sessions?:MainSession[]}
+/** unreachable：bot list 报的不可达主机名（配对时存的名字），由 hosts 写成警告，已单独提示连不上的不重复写。 */
+export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];unreachable?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果。 */
-export type LoadOptions={core?:boolean;fresh?:boolean;late?:(result:SourceResult)=>Promise<void>}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读。 */
+export type LoadOptions={core?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -122,7 +123,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   const reports=new Map<string,string|null>()
   // dispatchId → 它所属的 war（沿续派链找到的）；null 表示确认不在 war 里。任务书不会变，读过就不再读。
   const wars=new Map<string,War|null>()
-  let lastCore:{rows:BoardRow[];warnings:string[];observedAt:number;workspaces:Workspace[];sessions:MainSession[]}|undefined
+  let lastCore:{rows:BoardRow[];warnings:string[];limits:string[];unreachable:string[];observedAt:number;workspaces:Workspace[];sessions:MainSession[]}|undefined
   // 聊天 ID → 所属 bot 和「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
   const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
@@ -176,13 +177,15 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     async load(orca,onCore,options) {
       await restore(orca)
       // 有 bot 主机不可达时每轮都完整重读，主机恢复后下一轮就去掉警告、补上它的数据。
-      if(options?.core===false&&lastCore&&!botCache?.unreachable?.length)return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
-      const now=clock(),warnings:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
+      const missing=()=>botCache?.unreachable?.some(u=>!options?.covered?.includes(u.name??''))
+      if(options?.core===false&&lastCore&&!missing())return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,limits:lastCore.limits,unreachable:lastCore.unreachable,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
+      const now=clock(),warnings:string[]=[],limits:string[]=[],unreachable:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let guardBudget=3,partial=false
+      // 配对主机没回应的不逐条警告：这一轮整份不用，由 remotes 合成一条提示。
+      const fail=(e:unknown,warning:string)=>{if(local||!isNoReply(e))warnings.push(warning)}
       const botsPromise=(async()=>{
-        if(!botCache||now-botAt>=CACHE||options?.fresh||botCache.unreachable?.length){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache)throw e;warnings.push(t('bot 列表读取失败，使用上次发现的 bot'))}}
-        const unreachable=botCache?.unreachable??[]
-        if(unreachable.length)warnings.push(`${unreachable.length}${t(' 个 bot 主机不可达，其数据未计入')}${unreachable.some(u=>u.name)?`${t('：')}${unreachable.map(u=>u.name||'?').join(t('、'))}`:''}`)
+        if(!botCache||now-botAt>=CACHE||options?.fresh||missing()){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache&&(local||!isNoReply(e)))throw e;fail(e,t('bot 列表读取失败，使用上次发现的 bot'))}}
+        unreachable.push(...(botCache?.unreachable??[]).map(u=>u.name||'?'))
         // 配对主机上的 bot 也在列表里，但 bot work / item 只认本机 bot。
         return botCache?.bots.filter(b=>!b.server)??[]
       })()
@@ -191,9 +194,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const contexts:{bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}[]=[]
         for(const bot of await botsPromise){
           try{
-            const [w,i]=await Promise.all([readCli<{items:Work[]}>('bot','work','list','--bot',bot.id),readCli<{items:Item[];nextCursor?:string}>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(()=>{warnings.push(`${bot.name}${t(' 报告关联暂不可读')}`);return {items:[],nextCursor:undefined}})])
+            const [w,i]=await Promise.all([readCli<{items:Work[]}>('bot','work','list','--bot',bot.id),readCli<{items:Item[];nextCursor?:string}>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(e=>{fail(e,`${bot.name}${t(' 报告关联暂不可读')}`);return {items:[],nextCursor:undefined}})])
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
-            const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)warnings.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
+            const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)limits.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
             for(const {chat} of i.items)if(sessionChat(chat)){
               chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
@@ -208,7 +211,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             for(const x of w.items)if(details.has(x.dispatchId))seen.add(x.dispatchId)
             const active=w.items.filter(x=>!isSettled(x.state)),recent=w.items.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
-            const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)warnings.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
+            const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)limits.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
             const candidates=[...active,...done]
             // Orca 重启时在跑的 dispatch 会短暂报结束，恢复后同一个 ID 又在干：之前看到的结束时间要作废，否则一直算已完成。
             for(const work of candidates){
@@ -222,13 +225,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
               }
             }
             contexts.push({bot,candidates,linked,chatByTitle})
-          }catch{partial=true;warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
+          }catch(e){partial=true;fail(e,`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
         }
         return contexts
       })()
-      activity.start()
+      const children=activity.start()
       const [listing,{workspaces},contexts]=await Promise.all([
-        readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
+        readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(e=>{fail(e,t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
       ])
       // worker-list 的 activity 和 attention 只用本轮结果，不能复用首发时缓存的 worker-show。
       type ActiveWorker={dispatchId:string;resource?:Worker['resource'];projection?:{stage?:{activity?:string};attention?:{categories?:string[]}}}
@@ -236,6 +239,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const activeWorkers=()=>active??=readCli<{workers?:ActiveWorker[]}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100').then(r=>r.workers??[],()=>[])
       const checkWorkers=contexts.some(c=>c.candidates.some(w=>w.idle||!local&&!isSettled(w.state)))
       const byDispatch=new Map(checkWorkers?(await activeWorkers()).map(w=>[w.dispatchId,w]):[])
+      // 配对主机的子任务只有这一个来源，等它读完；本机有会话文件，不等。
+      if(!local)await children
       const panes=activity.take(warnings,!local,new Map(listing.agents.map(a=>[a.orcaSessionId,a.updatedAt??0])))
       const bySession=new Map(panes.filter(p=>p.orcaSessionId).map(p=>[p.orcaSessionId,p]))
       const agents=listing.agents.map(a=>{
@@ -275,7 +280,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const unknown=live.filter(a=>!chatTitles.has(a.orcaSessionId)&&!looked.has(a.orcaSessionId))
         if(titled&&unknown.length){
           for(const a of unknown)looked.add(a.orcaSessionId)
-          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch{/* 标题退回 agent list 的 */}}
+          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch(e){/* 标题退回 agent list 的；没等到回应的下一轮再问 */if(isNoReply(e))for(const a of unknown)looked.delete(a.orcaSessionId)}}
         }
         return live.map(a=>{
           const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')
@@ -290,12 +295,12 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       if(onCore){
         const quick=await Promise.all(contexts.flatMap(({bot,candidates,linked,chatByTitle})=>candidates.map(async w=>{const {d,worker,agent,workspace,progressAt}=current(w),a=linked.get(w.dispatchId);return inWar(owned(withReport(mergeRow(bot,w,a?.item,a?.link,worker,d,workspace,agent,undefined,activityEvidence(agent,progressAt,now),completion.get(w.dispatchId),await inheritedLaunch(d,id=>details.get(id)?.value))),chatByTitle,w,a?.item),wars.get(w.dispatchId))})))
         const first=local?quick:remoteChildren(quick,panes)
-        await onCore({rows:first,warnings:[...warnings],observedAt:now,sessions:await mainSessions(first,false)})
+        await onCore({rows:first,warnings:[...warnings],limits:[...limits],unreachable,observedAt:now,sessions:await mainSessions(first,false)})
       }
       const lookup=async(id:string,settled:boolean,force=false)=>{
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
         if(!force&&old&&now-old.at<CACHE)return
-        try{const value=compact(await readCli<Detail>('orchestration','worker-show','--dispatch',id,'--full'));details.set(id,{value,at:now,settled});return value}catch{details.set(id,{value:old?.value,at:now,settled});return old?.value}
+        try{const value=compact(await readCli<Detail>('orchestration','worker-show','--dispatch',id,'--full'));details.set(id,{value,at:now,settled});return value}catch(e){if(!isUnreachable(e))details.set(id,{value:old?.value,at:now,settled});return old?.value}
       }
       // Crew-War 的 war 标记写在每份任务书第一行，续派（followUpOf）的任务书不再写：自己没有就沿链找首发那份。
       // 返回 undefined 表示这次没读成，不记住，下轮再读。
@@ -343,8 +348,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const enriched=local?rows:remoteChildren(rows,panes)
       const sessions=await mainSessions(enriched,true)
       if(local)childStates=localChildStates(panes)
-      lastCore={rows:enriched,warnings,observedAt:now,workspaces,sessions}
-      return {rows:await readLocal(orca,enriched),warnings,observedAt:now,sessions}
+      lastCore={rows:enriched,warnings,limits,unreachable,observedAt:now,workspaces,sessions}
+      return {rows:await readLocal(orca,enriched),warnings,limits,unreachable,observedAt:now,sessions}
     },
     // editor.open 只开工作区内的文件，且只在该工作区里加标签页、不切过去；先 workspace.open 才看得见。
     async openReport(orca,path){

@@ -32,10 +32,10 @@
   </picture>
 </p>
 
-- **一屏看全。** Orca bot worker，Codex、Claude Code、Gemini CLI 外派，还有它们开的子代理。
+- **一屏看全。** Orca bot worker，Claude Code 和 Codex 的子代理，还有用 [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow/blob/main/README.zh-CN.md) 派出的 Codex、Claude Code、Gemini CLI。自己在普通终端里手动跑的命令认不出来。
 - **有事的排前面。** 卡住的、等你回复的会高亮，并排在前面。
 - **跨电脑。** 默认把本机和每台配对的 Orca 服务器放在一起看。
-- **该有的都在行里。** 模型、思考档、用时、tokens、最新进度。点标题跳到那个 agent，点「报告」看它交了什么。
+- **该有的都在行里。** 模型、思考档、用时、tokens、最新进度。点标题打开它的终端或工作区。外派只有在工作目录是 Orca 工作区时才能打开；子代理那几行不能点。点「报告」看它交了什么。
 - **只读，不外传。** 不做统计，不上传，自己不连任何网络。
 
 ## 安装
@@ -44,7 +44,9 @@
 orca plugin install akitokunnn/crew-board
 ```
 
-Orca 会先列出 Crew 要的权限，并给出批准用的命令。装好后在右侧边栏打开 **Crew**。界面跟随 Orca 的语言，中文或英文。
+先在 **设置 → 插件** 里打开插件，再在 Orca 自己的终端里运行这条命令。Orca 会列出 Crew 要的权限，并给出批准用的命令。装好后在右侧边栏打开 **Crew**。界面跟随 Orca 的语言，中文或英文。
+
+Crew 在 Windows 上开发和测试。Linux 还没有实机试过，这一版也还没在 macOS 上试过。用着有问题请[反馈](https://github.com/akitokunnn/crew-board/issues)。
 
 ## 怎么看
 
@@ -91,6 +93,7 @@ Crew 是 `trusted-worker` 插件，Orca 不会把它关进沙箱，因为沙箱�
 - **不上传。** Crew 自己不发任何网络请求。看配对服务器时，是请 `orca` 命令行走你已经配好的连接去问。
 - **不改动。** 不启动、不停止 agent，不改你的文件。只有你点了，才会打开工作区、终端、报告或链接。
 - **历史留在本机。** Crew 只记看到的结果，最多保留最近 7 个自然日、200 条、192 KiB。保留标题、用时、tokens 和报告位置等摘要，不存报告正文或整段对话。更早的任务可去 Orca 事项查看。
+- **当前看板也存在本机。** 为了重启后马上有内容，当前看板也会存下来，包括配对服务器的行：标题、目录、日志路径和每个 agent 最新的一行进度。都在这台电脑的 Orca 插件数据里。
 
 源码就是 TypeScript，没有构建步骤，也没有运行时依赖，可以自己看。[全部命令、文件和 Orca 权限](docs/how-it-works.zh-CN.md#权限明细)写在文档里。
 
