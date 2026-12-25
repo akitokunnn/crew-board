@@ -24,7 +24,10 @@ function fake(now=()=>T0){
     if(args[0]==='agent'&&args[1]==='list')return {agents:o.agents}
     if(args[0]==='bot'&&args[1]==='list')return {bots:o.bots.map(id=>({id,name:`Bot ${id}`}))}
     if(args[1]==='work')return {items:o.works[flag('--bot')]??[]}
-    if(args[1]==='item')return {items:o.items[flag('--bot')]??[]}
+    if(args[1]==='item'){
+      const all=o.items[flag('--bot')]??[],asked=all.filter(x=>x.status==='needs_you')
+      return args.includes('--status')?{items:asked}:{items:all.slice(0,100),counts:{needs_you:asked.length}}
+    }
     if(args[1]==='chats')return {chats:[]}
     if(args[1]==='worker-list'){
       const from=args.includes('--cursor')?Number(flag('--cursor')):0,more=from+100<o.workers.length
@@ -458,4 +461,17 @@ test('事项停在等你定、问题没答：它的聊天带上记号，答了�
   assert.ok((await load()).sessions!.map(lastSeenSession).every(s=>!s.asks))
   o.items.b=[item(1,'忙',{status:'in_progress',question:null}),item(2,'闲',{status:'done',question:null}),item(4,'关了',{status:'canceled',question:null})]
   assert.deepEqual(await asks(),[['忙',undefined,false],['闲','idle',false],['没问','idle',false]])
+})
+test('待答事项被挤到 100 条以外：总数对不上才多查一次待答的，聊天照样带记号；这次没读到就沿用上次的',async()=>{
+  const {o,load,count}=fake(),chatOf=(id:string)=>({id,title:id,kind:'chat'}),done=(number:number)=>({number,title:`事 ${number}`,status:'done',question:null,chat:chatOf('别处'),links:[],updatedAt:T0})
+  const ask={number:1,title:'选一个',status:'needs_you',question:{text:'选哪个？'},chat:chatOf('忙'),links:[],updatedAt:T0-9}
+  const asks=async()=>(await load()).sessions!.map(s=>[s.id,s.title,!!s.asks])
+  o.agents=[chat('忙')];o.items.b=[...Array.from({length:99},(_,i)=>done(i+2)),ask]
+  assert.deepEqual(await asks(),[['忙','Bot b · 忙',true]]);assert.equal(count('item'),1,'这一页就有，不多查')
+  o.items.b.unshift(done(101));o.calls.length=0
+  assert.deepEqual(await asks(),[['忙','Bot b · 忙',true]]);assert.deepEqual(o.calls.filter(a=>a[1]==='item').map(a=>a.includes('--status')),[false,true])
+  o.fail=args=>args.includes('--status')
+  assert.deepEqual(await asks(),[['忙','Bot b · 忙',true]]);o.fail=()=>false
+  o.items.b=[...o.items.b.slice(0,-1),{...ask,status:'in_progress',question:null}];o.calls.length=0
+  assert.deepEqual(await asks(),[['忙','Bot b · 忙',false]]);assert.equal(count('item'),1)
 })

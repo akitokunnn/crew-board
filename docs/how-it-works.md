@@ -23,7 +23,7 @@ The session scan still covers the latest 24 hours. Crew saves a local summary of
 
 Expand **Completed** for today. **This week** groups results by day starting Monday in the viewer’s local time. You can also select any of the previous six dates. At midnight the view returns to today. History keeps report links, paths and titles and flags missing files. For older tasks and full inline reports, see Orca items.
 
-For each bot, only the latest 100 finished tasks and 100 items are checked. When that leaves out something from the last 24 hours, a muted line at the bottom of the expanded **Completed** says so. It does not affect **In progress** and is not shown as a warning.
+For each bot, only the latest 100 finished tasks and 100 items are checked, plus one more read when items that need your answer fall outside those 100. When that leaves out something from the last 24 hours, a muted line at the bottom of the expanded **Completed** says so. It does not affect **In progress** and is not shown as a warning.
 
 ## Grouping and order
 
