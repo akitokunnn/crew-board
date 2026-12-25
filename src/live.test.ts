@@ -208,3 +208,27 @@ test('事项记在别的聊天下时，派活仍归派它的聊天；来源认�
   o.items.b=[item(1,'home','Home',[link('d1'),link('d2'),link('d3')]),item(2,'topic','主题'),item(3,'x','同名'),item(4,'y','同名')]
   assert.deepEqual((await load()).rows.map(r=>[r.id,r.owner,r.chat]),[['d1','topic','Bot b · 主题'],['d2','home','Bot b · Home'],['d3','home','Bot b · Home'],['d4',undefined,'Bot b · 同名']])
 })
+test('三个 bot 一起读，worker-list 不等它们；有一个读不到时，其余的行和警告顺序不变',async()=>{
+  const {o}=fake();o.bots=['b','c','d','e']
+  for(const id of o.bots){o.works[id]=[work(`${id}1`)];o.items[id]=[]}
+  o.agents=[chat('mine'),chat('s1')];o.workers=[active('b1','s1')]
+  const waiting=new Map<string,()=>void>(),started:string[]=[];let hold=true
+  const source=createSource((async(...args:string[])=>{
+    if(args[1]==='work'&&hold){started.push(args[4]);await new Promise<void>(r=>waiting.set(args[4],r))}
+    if(args[1]==='worker-list')started.push('worker-list')
+    if(args[1]==='work'&&args[4]==='c'||args[1]==='item'&&args[4]==='d')throw new Error('timeout')
+    if(args[1]==='work')return {items:o.works[args[4]]}
+    if(args[1]==='item')return {items:[]}
+    if(args[1]==='worker-list')return {workers:o.workers}
+    if(args.join(' ')==='agent list')return {agents:o.agents}
+    if(args.join(' ')==='bot list')return {bots:o.bots.map(id=>({id,name:`Bot ${id}`}))}
+    throw new Error(args.join(' '))
+  }) as typeof cli,()=>T0,{load:async(_n,_w,rows)=>rows})
+  const run=source.load(orca());await tick()
+  assert.deepEqual(started.slice().sort(),['b','c','d','worker-list'])
+  // 最后一个先读完，结果仍按 bot 顺序。
+  for(const id of ['d','c','b']){waiting.get(id)!();await tick(5)}
+  await tick();assert.equal(started.at(-1),'e');waiting.get('e')!()
+  const {rows,warnings}=await run
+  assert.deepEqual(rows.map(r=>r.id),['b1','d1','e1']);assert.deepEqual(warnings,['Bot c 不可达，暂不计入该 bot','Bot d 报告关联暂不可读'])
+})

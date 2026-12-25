@@ -211,8 +211,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{
-        const contexts:{bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}[]=[]
-        for(const bot of await botsPromise){
+        type Context={bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}
+        const readBot=async(bot:Bot):Promise<{context?:Context;warnings:string[]}>=>{
+          const warnings:string[]=[]
           try{
             const last:Lists=local&&lastLists.get(bot.id)||{},kept=()=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))warnings.push(text)}
             const [w,i]=await Promise.all([
@@ -263,15 +264,18 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
                 previouslyActive.add(id);completion.delete(id)
               }
             }
-            contexts.push({bot,candidates,linked,chatByTitle})
-          }catch{partial=true;warnings.push(`${bot.name}${t(' 不可达，暂不计入该 bot')}`)}
+            return {context:{bot,candidates,linked,chatByTitle},warnings}
+          }catch{partial=true;return {warnings:[...warnings,`${bot.name}${t(' 不可达，暂不计入该 bot')}`]}}
+        }
+        // 三个一批同时读，再多容易把 Orca 压到超时。结果按 bot 顺序合并，警告不会因为谁先读完而换位。
+        const contexts:Context[]=[],bots=await botsPromise
+        for(let i=0;i<bots.length;i+=3)for(const r of await Promise.all(bots.slice(i,i+3).map(readBot))){
+          if(r.context)contexts.push(r.context)
+          warnings.push(...r.warnings)
         }
         return contexts
       })()
       activity.start()
-      const [listing,{workspaces},contexts]=await Promise.all([
-        readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
-      ])
       // worker-list 的 activity 和 attention 只用本轮结果，不能复用首发时缓存的 worker-show。
       type ActiveWorker={dispatchId:string;agentTerminalHandle?:string;resource?:Worker['resource'];projection?:Worker['projection']&{stage?:{activity?:string};attention?:{categories?:string[]}}}
       let active:Promise<ActiveWorker[]>|undefined,nextPage:string|null|undefined,paged=false
@@ -288,6 +292,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         while(paged&&nextPage)workers.push(...await workerPage(nextPage))
         return workers
       }
+      const agentList=readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}})
+      // 有认不出的会话在跑就一定要读 worker-list，不等各个 bot。排在 agent list 后面：同时读的话，两条命令之间刚启动的 worker 会被当成主会话。
+      const mine=new Set([...details.values()].flatMap(({value:d})=>[d?.terminalResource?.endpointIncarnation?.replace(/^structured:/,''),d?.dispatch?.assigneePaneKey]))
+      void agentList.then(l=>{if(l.agents.some(a=>a.state!=='done'&&!mine.has(a.orcaSessionId)&&!(a.paneKey&&mine.has(a.paneKey))))void activeWorkers()})
+      const [listing,{workspaces},contexts]=await Promise.all([
+        agentList,orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
+      ])
       // 还没读到详情的派活，会话、工作区和模型先用 worker-list 的。
       const checkWorkers=contexts.some(c=>c.candidates.some(w=>w.idle||!isSettled(w.state)&&(w.linked||!local||!details.get(w.dispatchId)?.value)))
       if(checkWorkers)await activeWorkers()
