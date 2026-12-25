@@ -108,6 +108,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const at=viewKey(),epoch=revision
         if(pending?.key===at){again=Math.max(level,again??0);return pending.run}
         again=undefined
+        const wanted=()=>!stopped&&epoch===revision&&at===viewKey()
         const run:Promise<void>=(async()=>{
           await restored
           const manual=level===2&&fresh;if(manual)fresh=false
@@ -116,7 +117,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
               if(stopped||epoch!==revision||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
               blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,sessions:setSessions(first.sessions,first.observedAt),updatedAt:Date.now(),...notes(first),fromCache:false,enriching:true};await publish()
-            },{core:level===2,...level===0&&{rebuild:true},fresh:manual,filled:()=>{if(!stopped&&epoch===revision&&at===viewKey())void refresh(0)},late:async result=>{
+            },{core:level===2,...level===0&&{rebuild:true},fresh:manual,wanted,filled:()=>{if(wanted())void refresh(0)},late:async result=>{
               // 全部主机模式下慢主机晚到：只换远程部分，本机行和主会话保留文件事件之后的最新状态。
               if(stopped||epoch!==revision||at!==viewKey())return
               setRows([...raw.filter(r=>!r.host),...result.rows.filter(r=>r.host)],result.observedAt)

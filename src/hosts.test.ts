@@ -365,3 +365,12 @@ test('补到详情后的重拼只动本机：不读配对列表，也不读配�
   const result = await source.load(orca, undefined, { core: false, rebuild: true })
   assert.deepEqual([calls, loads], [[], [['local', true]]]); assert.deepEqual(result.rows.map(r => r.id), ['local', 'env'])
 })
+test('配对主机正在补的详情，按最近一次来读的还要不要决定停不停', async () => {
+  let asked: (() => boolean) | undefined, here = true
+  const source = createHostsSource(environment => ({ load: async (_o, _c, options) => { if (environment === 'env') asked ??= options?.wanted; return { rows: [], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }),
+    (async (...args: string[]) => args[0] === 'environment' ? { environments: [{ id: 'env', name: 'Studio' }] } : { machineName: 'x' }) as typeof cli, 'Laptop')
+  const orca = { storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi
+  source.setMode('all'); await source.load(orca, undefined, { wanted: () => false }); assert.equal(asked!(), false)
+  await source.load(orca, undefined, { wanted: () => here }); assert.equal(asked!(), true)
+  here = false; assert.equal(asked!(), false)
+})

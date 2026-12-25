@@ -34,6 +34,8 @@ type Host = {
   suspect?: boolean
   /** 退避从这个时刻算。slowRounds 不为 0 时命令一条一条发，单条等得更久。 */
   tried: number; misses: number; slowRounds: number
+  /** 最近一次来读的还要不要它的数据：不要了就不再补详情。 */
+  wanted?: () => boolean
   /** 最近一轮什么都没读到，而且是被明确拒绝，不是没回应：可能已解除配对。 */
   refused?: boolean
 }
@@ -118,7 +120,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     const r: Round = { ok: 0, failed: 0, lost: 0, slowest: 0 }
     rounds.set(environment, r)
     let result: SourceResult | undefined, error: unknown
-    try { result = await sourceOf(environment).load(orca, undefined, fresh ? { fresh } : undefined) } catch (e) { error = e }
+    try { result = await sourceOf(environment).load(orca, undefined, { fresh, wanted: () => h.wanted?.() !== false }) } catch (e) { error = e }
     // 什么都没等到：只是慢还是整台没回应，再问一次才知道。
     if (!r.down && !r.ok && r.lost) r.down = await (r.probe ??= probe(environment))
     if (r.down) return offline(r.down)
@@ -156,7 +158,8 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     /** 刚从别处得知它有回应：下一轮不等退避。 */
     answered(environment: string) { host(environment).tried = 0 },
     /** 同一台主机只跑一轮。手动刷新时已有一轮在跑，结束后补一次，多次点击合成一次。 */
-    read(orca: OrcaWorkerApi, environment: string, fresh: boolean, gap: number): Promise<void> {
+    read(orca: OrcaWorkerApi, environment: string, fresh: boolean, gap: number, wanted?: () => boolean): Promise<void> {
+      host(environment).wanted = wanted
       const start = (fresh: boolean) => {
         const run: Promise<void> = round(orca, environment, fresh, gap).finally(() => { if (inflight.get(environment)?.run === run) inflight.delete(environment) })
         inflight.set(environment, { run })

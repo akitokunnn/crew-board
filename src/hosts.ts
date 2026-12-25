@@ -100,7 +100,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
     const key = viewKey()
     const paired = all ? [...names!.keys()] : current === LOCAL ? [] : [current]
     await Promise.all(paired.map(e => remotes.seed(orca, e)))
-    const done = new Set<string>(), runs = new Map(paired.map(e => [e, remotes.read(orca, e, !!options?.fresh, all ? remoteGapMs : 0)]))
+    const done = new Set<string>(), runs = new Map(paired.map(e => [e, remotes.read(orca, e, !!options?.fresh, all ? remoteGapMs : 0, options?.wanted)]))
     for (const [e, run] of runs) void run.then(() => done.add(e))
     // 本机的快速列表先合上其他主机上一次的结果推出去。
     if (all || !paired.length) await readLocal(orca, onCore && (data => { latest = data; return onCore(merge(warnings)) }), options).catch(e => {

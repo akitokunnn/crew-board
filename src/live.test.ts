@@ -359,3 +359,14 @@ test('War Room 成员在读详情的途中就结束，补读一次任务书仍�
   assert.deepEqual((await load({core:false})).rows.map(r=>[r.id,r.status,r.war?.name]),[['a','working','演示'],['b','done','演示'],['c','done',undefined]])
   assert.equal(o.calls.filter(a=>a[1]==='brief'&&a[3]==='c').length,5)
 })
+test('停用或切走后不再发补读命令，读到一半切走也不开始补；切回来重新补',async()=>{
+  const {o,load,count}=fake(),release:(()=>void)[]=[];let here=true
+  const wanted=()=>here
+  o.works.b=['a','b','c'].map(id=>work(id));o.workers=['a','b','c'].map(id=>active(id,`s${id}`))
+  o.show=id=>id==='a'?new Promise(r=>release.push(()=>r({dispatch:{followUpOf:'first'}}))):Promise.resolve({})
+  await load({wanted});await tick();here=false;release.forEach(f=>f());await tick()
+  assert.deepEqual([count('worker-show'),count('brief')],[1,1],'连续派链也不往前追')
+  await load({wanted});await tick();assert.equal(count('worker-show'),1)
+  here=true;await load({wanted});await tick()
+  assert.deepEqual(o.calls.filter(a=>a[1]==='worker-show').map(a=>a[3]),['a','first','b','c'])
+})

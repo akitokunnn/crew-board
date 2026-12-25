@@ -32,8 +32,8 @@ export type OpenTarget = 'terminal' | 'worker' | 'workspace'
 /** unreachable：bot list 报的不可达主机名（配对时存的名字），由 hosts 写成警告，已单独提示连不上的不重复写。 */
 export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];kept?:string[];unreachable?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读；filled：本机的详情在后台补到了，再用 rebuild 读一次就能拿到；rebuild：只拿已经读到的重拼，不发任何列表命令。 */
-export type LoadOptions={core?:boolean;rebuild?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>;filled?:()=>void}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读；filled：本机的详情在后台补到了，再用 rebuild 读一次就能拿到；rebuild：只拿已经读到的重拼，不发任何列表命令；wanted：还要不要这台机器的数据，停用或切走后后台补读就此停下，已经发出的让它跑完。 */
+export type LoadOptions={core?:boolean;rebuild?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>;filled?:()=>void;wanted?:()=>boolean}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -215,6 +215,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       for(const id of askAgain)looked.delete(id)
       askAgain.clear()
       let partial=false
+      // 补读的命令都走这里：发之前看这一轮的清单还算不算数、数据还要不要。没发出去的按连不上报，不会被当成问过一次。
+      const stale=()=>plan!==fill||options?.wanted?.()===false
+      const ask=(async(...args:string[])=>{if(stale())throw Object.assign(new Error('stale'),{code:'remote_runtime_unavailable'});return readCli(...args)}) as typeof cli
       const unlisted=strays
       // 配对主机没回应的不直接警告：这一轮整份不用时，由 remotes 合成一条提示。
       const kept:string[]=[],fail=(e:unknown,warning:string,to=warnings)=>{(local||!isNoReply(e)?to:kept).push(warning)}
@@ -398,7 +401,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
         if(!force&&old&&now-old.at<CACHE)return
         let run=asking.get(id)
-        if(!run)asking.set(id,run=readCli<Detail>('orchestration','worker-show','--dispatch',id,'--full').then(compact).then(value=>{details.set(id,{value,at:now,settled});got=true;return value},e=>{if(!isUnreachable(e))details.set(id,{value:old?.value,at:now,settled});return old?.value}).finally(()=>asking.delete(id)))
+        if(!run)asking.set(id,run=ask<Detail>('orchestration','worker-show','--dispatch',id,'--full').then(compact).then(value=>{details.set(id,{value,at:now,settled});got=true;return value},e=>{if(!isUnreachable(e))details.set(id,{value:old?.value,at:now,settled});return old?.value}).finally(()=>asking.delete(id)))
         return run
       }
       // Crew-War 的 war 标记写在每份任务书第一行，续派（followUpOf）的任务书不再写：自己没有就沿链找首发那份。
@@ -408,7 +411,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         let own:War|undefined
         if(!unmarked.has(id)){
           let brief:{preamble?:string}
-          try{brief=await readCli('orchestration','brief','--dispatch',id)}catch{return}
+          try{brief=await ask('orchestration','brief','--dispatch',id)}catch{return}
           own=warOf(String(brief?.preamble??'').split('=== TASK ===').at(-1)!)
           if(!own)unmarked.add(id)
         }
@@ -432,7 +435,6 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 会发命令的都在这里，最多两条同时跑，免得压住 Orca。来了新一轮列表就停下，由那一轮接着补。
       const all=tasks.map(x=>x.work).sort((a,b)=>Number(isSettled(a.state))-Number(isSettled(b.state))||b.startedAt-a.startedAt)
       const fill=async()=>{
-        const stale=()=>plan!==fill
         // agent list 里 bot 聊天的标题是 bot 名；Home 这类没有事项的聊天，标题要问 bot chats。
         const titles=async()=>{
           const {rows,sessions}=await read(),owners=new Set(rows.filter(running).map(r=>r.owner))
@@ -441,7 +443,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           for(const s of unknown)looked.add(s.id)
           const workers=new Set((await activeWorkers()).map(sessionOf))
           if(unknown.every(s=>workers.has(s.id)))return
-          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch(e){/* 标题退回 agent list 的 */if(isNoReply(e))for(const s of unknown)askAgain.add(s.id)}}
+          for(const bot of await botsPromise){try{for(const c of (await ask<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch(e){/* 标题退回 agent list 的 */if(isNoReply(e))for(const s of unknown)askAgain.add(s.id)}}
           if(unknown.some(s=>chatTitles.has(s.id)))got=true
         }
         await titles()
@@ -451,7 +453,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           const old=histories.get(agent.orcaSessionId);if(old&&old.updatedAt===agent.updatedAt&&now-old.readAt<3*60000)continue
           if(guardBudget--<=0||stale())break
           let history:History|undefined
-          try{const h=await readCli<History>('agent','read',`orca_session_id:${agent.orcaSessionId}`,'--limit','20');history={state:h.state,entries:h.entries?.map(e=>({kind:e.kind,name:e.name,state:e.state}))};got=true}catch{/* 未知不判卡 */}
+          try{const h=await ask<History>('agent','read',`orca_session_id:${agent.orcaSessionId}`,'--limit','20');history={state:h.state,entries:h.entries?.map(e=>({kind:e.kind,name:e.name,state:e.state}))};got=true}catch{/* 未知不判卡 */}
           histories.set(agent.orcaSessionId,{updatedAt:agent.updatedAt!,readAt:now,history})
         }
         for(const w of all){
