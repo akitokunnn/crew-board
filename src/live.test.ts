@@ -3,6 +3,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { cli } from './cli'
 import { createSource, type LoadOptions, type Source } from './data'
 import { fixture } from './fixtures'
+import { visibleRows } from './protocol'
 import { createWorker } from './worker'
 
 const T0=1_800_000_000_000
@@ -393,4 +394,21 @@ test('本机同时跑的命令不超过 6 条，补详情让着列表；点击�
   assert.equal(calls.at(-1),'terminal switch');assert.equal(running,7)
   hold=false;await step();assert.equal(await jump,'worker');await second
   assert.equal(calls.indexOf('orchestration worker-show')>calls.lastIndexOf('bot item'),true)
+})
+test('安静太久的会话每轮最多查三个，没查过的先查，第四个下一轮就能判出卡住',async()=>{
+  let now=T0;const ids=['a','b','c','d'],checked:string[]=[]
+  const {o}=fake(()=>now)
+  o.works.b=ids.map((id,i)=>work(id,{startedAt:T0-40*60000-i}));o.workers=ids.map(id=>active(id,id));o.agents=ids.map(id=>chat(id,'working',{updatedAt:T0-20*60000}))
+  const read=(async(...args:string[])=>{
+    if(args[1]==='read'){checked.push(args[2].split(':')[1]);return {state:'working',entries:[{kind:'tool',state:'completed'}]}}
+    if(args[0]==='agent')return {agents:o.agents}
+    if(args.join(' ')==='bot list')return {bots:[{id:'b',name:'Bot'}]}
+    if(args[1]==='work')return {items:o.works.b}
+    if(args[1]==='worker-list')return {workers:o.workers}
+    return {items:[]}
+  }) as typeof cli
+  const source=createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}),api=orca()
+  for(let i=0;i<3;i++){await source.load(api);await tick();now+=185000}
+  assert.deepEqual([checked.slice(0,3),checked.slice(3,6),checked.length],[['a','b','c'],['d','a','b'],9])
+  assert.deepEqual(visibleRows((await source.load(api,undefined,{core:false})).rows,now).map(r=>r.status),ids.map(()=>'stuck'))
 })

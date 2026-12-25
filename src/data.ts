@@ -450,11 +450,14 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           if(unknown.some(s=>chatTitles.has(s.id)))got=true
         }
         await titles()
-        let guardBudget=3
-        for(const w of all){
-          const {agent,progressAt}=current(w);if(!quiet(w,agent,progressAt))continue
-          const old=histories.get(agent.orcaSessionId);if(old&&old.updatedAt===agent.updatedAt&&now-old.readAt<3*60000)continue
-          if(guardBudget--<=0||stale())break
+        // 每轮最多查三个安静太久的会话，没查过的和最久没查的先来，不然总是同样三个占着。
+        const checkedAt=(a:Agent)=>histories.get(a.orcaSessionId)?.readAt??0
+        const due=all.flatMap(w=>{
+          const {agent,progressAt}=current(w)
+          return quiet(w,agent,progressAt)&&!(histories.get(agent.orcaSessionId)?.updatedAt===agent.updatedAt&&now-checkedAt(agent)<3*60000)?[agent]:[]
+        }).sort((a,b)=>checkedAt(a)-checkedAt(b)).slice(0,3)
+        for(const agent of due){
+          if(stale())return
           let history:History|undefined
           try{const h=await ask<History>('agent','read',`orca_session_id:${agent.orcaSessionId}`,'--limit','20');history={state:h.state,entries:h.entries?.map(e=>({kind:e.kind,name:e.name,state:e.state}))};got=true}catch{/* 未知不判卡 */}
           histories.set(agent.orcaSessionId,{updatedAt:agent.updatedAt!,readAt:now,history})
