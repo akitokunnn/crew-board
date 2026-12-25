@@ -254,6 +254,16 @@ test('英文只有一个时用单数',async()=>{
     await view.press(groupBox(view,'Pico')!);assert.ok(groupBox(view,'Pico','1 chat')&&!groupBox(view,'Pico','1 chats'))
   }finally{await view.unmount()}
 })
+test('空闲的行只写空闲多久、进度和子代理，其余在悬停里',async()=>{
+  const now=Date.now(),sub={id:'s',title:'核对',model:'',type:'',startedAt:now-60000,depth:1,status:'working' as const}
+  const row={...fixture.rows[2],status:'idle' as const,since:now-4*60000,progress:'在等图标',subagents:[sub]}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row]})}}),locale:'zh-CN'})
+  try{
+    assert.ok(view.find({text:'空闲 4分'}));assert.ok(view.find({text:'↳ 在等图标'}));assert.ok(view.find({text:'● 核对 · 在干 · 1分'}))
+    assert.equal(view.find({text:'123.5k tokens'}),null)
+    assert.ok(panel.rowTooltip(row).includes('gpt-6.2-sol · high · 123.5k tokens'))
+  }finally{await view.unmount()}
+})
 test('English lane headings',async()=>{
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[],sessions:[{id:'home',title:'Pico · Home'}]})}}),locale:'en-US'})
   try{assert.ok(groupBox(view,'Pico · Home','Working'))}finally{await view.unmount()}
