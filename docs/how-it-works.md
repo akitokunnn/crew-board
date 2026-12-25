@@ -64,16 +64,18 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 - Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. These reads are at least 10 seconds apart, and in **All hosts** each paired computer is read at most about every 25 seconds. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%/orca` on Windows and `~/Library/Application Support/orca` on macOS; where they are not found, as on Linux, Crew reads Orca every 30 seconds instead.
 - On Windows and macOS it also watches the Claude Code and Codex session folders, so new subagents appear at once. A 30-second scan covers missed or unsupported notifications.
 - The refresh button at the top right re-reads everything in the current view: every host, the bot list, worker states and sessions. After a failed read it retries.
-- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back. When that host already has its own notice (see below), Crew neither repeats the warning nor re-reads for it.
+- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back. In **All hosts**, paired hosts have their own notice (see below), so Crew neither repeats the warning nor re-reads for them.
 
 ### Machines that are offline
 
 - A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A round in which no command gets a reply is shown the same way. When only some commands time out, see [Machines that respond slowly](#machines-that-respond-slowly).
-- The panel shows a single notice: which machine is offline and how old its data is. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
-- From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back. The refresh button retries at once.
-- After 3 hours offline, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
+- The panel shows a single notice: which machine is offline and when its data was last updated. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
+- From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back; the notice and the old rows stay until new data has actually been read. The refresh button retries at once, or right after a probe that is already running.
+- Once its data is 3 hours old, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. A War Room that loses members this way does not count as completed until they are seen to end. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
 - The log gets one line when a machine goes offline and one when it is back.
-- After a restart, a machine that has not been read yet shows its rows from the last snapshot in the same way.
+- The time each machine was last read is saved on its own. After a restart or a host switch, a machine that has not been read yet shows its saved rows in the same way. One that was offline when Orca closed is probed first and read only if it answers.
+- Old data never changes the record of finished work. A task leaves **Completed** only when a new read shows it working again.
+- In follow mode, if the workspace you selected may be on a machine that did not answer, Crew looks for it again every minute, or at once when you press refresh, and switches when it is found.
 
 ### Machines that respond slowly
 
