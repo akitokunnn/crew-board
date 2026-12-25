@@ -54,7 +54,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const eventOf=(...keys:(string|undefined)[])=>keys.flatMap(k=>k&&sessionEvents.get(k)||[]).sort((a,b)=>b.at-a.at)[0]
       // 包括没显示的空闲会话，它一开始干就能马上列出来。
       let known:MainSession[]=[]
-      const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status]),s.behind?.map(b=>[b.host,b.offline,b.slow]),Object.keys(s.seen??{})])
+      const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status,s.asks]),s.behind?.map(b=>[b.host,b.offline,b.slow]),Object.keys(s.seen??{})])
       // 只是上次看到的行，历史里已经记了完成，就以完成为准。
       const unfinished=(rows:BoardRow[])=>rows.filter(r=>r.status!=='last-seen'||!history.finished(r))
       // behind 里的主机显示的是旧数据，不能拿来改历史。

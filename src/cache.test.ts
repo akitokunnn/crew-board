@@ -80,8 +80,8 @@ test('写失败后隔 10 秒起、逐次加倍地重试，到点写最新值；�
     const count=store.writes.length;mock.timers.tick(600000);await settle();assert.equal(store.writes.length,count);assert.equal(await cacheSet(store,key,'next'),true)
   }finally{mock.timers.reset()}
 })
-function mountWorker(store:object,rows:()=>object[]){
-  const handlers=new Map<string,()=>any>(),worker=createWorker({viewKey:()=>'all',load:async()=>({rows:rows(),warnings:[],observedAt:Date.now()})} as any,{files:[]})
+function mountWorker(store:object,rows:()=>object[],sessions?:()=>object[]){
+  const handlers=new Map<string,()=>any>(),worker=createWorker({viewKey:()=>'all',load:async()=>({rows:rows(),sessions:sessions?.(),warnings:[],observedAt:Date.now()})} as any,{files:[]})
   worker.activate({storage:store,log:()=>{},host:{call:async()=>({})},panels:{handle:(name:string,fn:()=>any)=>handlers.set(name,fn),post:()=>{}},events:{on:()=>{}},commands:{register:()=>{}}} as any)
   return {worker,call:(name:string)=>handlers.get(name)!()}
 }
@@ -126,4 +126,11 @@ test('worker 用内存里的数据切到某台主机后，存满时留着这台�
     await cacheGet(store,'board.snapshot.v1:a');await cacheSet(store,HISTORY_KEY,['x'.repeat(150*1024)])
     assert.ok(store.values.has('board.snapshot.v1:seen'));assert.equal(store.values.has('board.snapshot.v1:a'),false)
   }finally{worker.deactivate()}
+})
+test('等你定的问题答完马上存，不等五分钟；重启首屏不再写等你回复',async()=>{
+  const store=orcaStore(),row={...fixture.rows[0],id:'a',owner:'chat',host:undefined,status:'working' as const,completedAt:undefined};let asks=true
+  const mount=()=>mountWorker(store,()=>[row],()=>[{id:'chat',title:'Bot · 聊天',...asks&&{asks}}])
+  const first=mount();await first.call('board.refresh');await settle();assert.equal(first.call('board.get').sessions[0].asks,true)
+  asks=false;await first.call('board.refresh');await settle();first.worker.deactivate()
+  assert.equal((store.values.get('board.snapshot.v1:all') as {sessions:{asks?:boolean}[]}).sessions[0].asks,undefined)
 })
