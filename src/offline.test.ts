@@ -229,7 +229,7 @@ test('离线几天后重启：旧行不再冒出来；它已完成的派活保�
 test('本机读取失败不把本机的行当成上次看到', async () => {
   const source = createHostsSource(() => ({ load: async () => { throw new Error('坏了') }, open: async () => 'terminal', openPanel: async () => {} }), (async () => ({ environments: [] })) as typeof cli, 'Laptop')
   source.setMode('all')
-  const result = await source.load({ log: () => {} } as unknown as OrcaWorkerApi)
+  const result = await source.load({ storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi)
   assert.deepEqual(result.rows, []); assert.deepEqual(result.warnings, ['Laptop 读取失败：坏了']); assert.deepEqual(result.behind, [])
   assert.ok(result.observedAt > Date.now() - 1000)
 })
