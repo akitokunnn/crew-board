@@ -189,3 +189,16 @@ test('停着、事项已取消或已完成的派活不在进行中，再动起�
   o.works.b[0]=work('cancelled')
   assert.deepEqual(await ids(),[['cancelled','working'],['waiting','idle'],['busy','working']])
 })
+test('本机某个 bot 的列表一次没读到，沿用上次的：派活、归属和主会话都不散；一开始就没读到过的照旧不计入',async()=>{
+  const {o,load}=fake();o.bots=['b','c'];o.works.c=[work('e1')]
+  o.works.b=[work('d1')];o.items.b=[{number:1,title:'事项',status:'in_progress',chat:{id:'topic',kind:'chat',title:'主题'},links:[link('d1')]}]
+  o.agents=[chat('topic','done'),chat('s1')];o.workers=[active('d1','s1')]
+  const view=async()=>{const r=await load();return {rows:r.rows.map(r=>[r.id,r.status,r.owner]),sessions:r.sessions?.map(s=>[s.id,s.title]),warnings:r.warnings}}
+  o.fail=args=>args.includes('c')&&args[1]==='work'
+  const before=await view();assert.deepEqual([before.rows,before.warnings],[[['d1','working','topic']],['Bot c 不可达，暂不计入该 bot']])
+  for(const part of [['item'],['work'],['work','item']]){
+    o.fail=args=>args.includes('b')&&part.includes(args[1])
+    const now=await view()
+    assert.deepEqual([now.rows,now.sessions,now.warnings],[[['d1','working','topic'],['e1','working',undefined]],[['topic','Bot b · 主题']],['Bot b 的列表暂不可读，沿用上次的']])
+  }
+})

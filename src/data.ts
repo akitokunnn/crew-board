@@ -132,6 +132,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     plan=fill
     return filling??=(async()=>{while(plan){const f:()=>Promise<void>=plan;await f();if(plan===f)plan=undefined}})().finally(()=>{filling=undefined})
   }
+  // 每个 bot 上次读到的派活和事项，本机这一轮没读到时先用着。
+  type Lists={works?:Work[];items?:{items:Item[];nextCursor?:string}}
+  const lastLists=new Map<string,Lists>()
   // 上一轮没结束的派活。续派后 bot work list 只留新的一条，旧的移到 replaced，补到结束时间再列进已完成。
   let open=new Map<string,{bot:string;work:Work}>()
   const replaced=new Map<string,{bot:string;work:Work}>()
@@ -211,7 +214,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const contexts:{bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}[]=[]
         for(const bot of await botsPromise){
           try{
-            const [w,i]=await Promise.all([readCli<{items:Work[]}>('bot','work','list','--bot',bot.id),readCli<{items:Item[];nextCursor?:string}>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(()=>{warnings.push(`${bot.name}${t(' 报告关联暂不可读')}`);return {items:[],nextCursor:undefined}})])
+            const last:Lists=local&&lastLists.get(bot.id)||{},kept=()=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))warnings.push(text)}
+            const [w,i]=await Promise.all([
+              readCli<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!last.works)throw e;partial=true;kept();return {items:last.works}}),
+              readCli<NonNullable<Lists['items']>>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(()=>{if(last.items)kept();else warnings.push(`${bot.name}${t(' 报告关联暂不可读')}`);return last.items})
+            ]).then(([w,i])=>{lastLists.set(bot.id,{works:w.items,items:i});return [w,i??{items:[],nextCursor:undefined}] as const})
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)warnings.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()

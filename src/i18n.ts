@@ -78,6 +78,7 @@ const copy = {
   "：": ": ",
   "、": ", ",
   " 报告关联暂不可读": " report links unavailable",
+  " 的列表暂不可读，沿用上次的": " lists unavailable; using the last ones",
   " 历史报告关联限最新 ": " historical report links limited to latest ",
   " 完成任务最多检查最新 ": " completed tasks checked up to latest ",
   " 条": " entries",
