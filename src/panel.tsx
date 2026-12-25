@@ -84,7 +84,7 @@ async function openReport(row:BoardRow){
     const r=await plugin.request('board.report',row.host?{id:row.id,host:row.host}:{id:row.id})
     if(r.opened)return
     if(r.error)say(r.error)
-    if(r.body||!r.error){set(reportDetail,{subject:r.subject??row.report?.subject,body:r.body,path:r.path});set(chosen,rowKey(row))}
+    if(r.body||r.path||!r.error){set(reportDetail,{subject:r.subject??row.report?.subject,body:r.body,path:r.path});set(chosen,rowKey(row))}
   }catch(e){say(message(e))}
 }
 function compactTitle(title:string) {

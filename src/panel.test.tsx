@@ -101,13 +101,15 @@ test('English panel locale renders English chrome and report',async()=>{
   await view.unmount()
 })
 
-test('报告打不开时面板显示原因，不静默',async()=>{
+test('报告打不开时面板显示原因和文件位置，不静默',async()=>{
   const {report:_,...done}=fixture.rows[4],row={...done,reportPath:'C:/外面/report.md'}
   const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({path:row.reportPath,error:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'})}}),view=await mount(panel,{host,locale:'zh-CN'})
   // 「已完成」展开状态是带 key 的 atom，会沿用前面测试的结果。
   if(!view.find({type:'Button',text:'报告'}))await view.toggle({type:'Collapsible'})
   await view.press({type:'Button',text:'报告'})
   assert.ok(view.find({text:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'}))
+  assert.ok(view.find({type:'Text',text:/报告文件：\s*C:\/外面\/report\.md/}))
+  await view.press({type:'Button',text:'关闭'})
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
 test('已中止归入已完成，显示中止与接手者',()=>{
