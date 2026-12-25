@@ -15,7 +15,7 @@
 - **Orca bot workers**: agents your Orca bots started through Orca orchestration.
 - **Dispatched runs**: Codex, Claude Code and Gemini CLI runs started by the `dispatch` skill of [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow). Crew finds its launchers (`run_codex.py`, `run_claude.py`, `run_gemini.py`) in your Claude Code and Codex session logs.
 - **Subagents**: Claude Code's Agent tool and Codex's spawned agents. They are listed under the task that started them, including dispatched Claude Code and Codex runs, or under their chat when that chat is not a dispatched task. Running ones count as working. A Claude Code subagent that was stopped, by you or by its main session, shows as **Stopped** and counts as finished.
-- **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`).
+- **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers that have a task row are left out (`orca orchestration worker-list`). A worker that no bot started has no row, so it is listed here while it runs.
 
 The session scan still covers the latest 24 hours. Crew saves a local summary of each finished, failed or stopped task it sees, once per host and task. Idle and waiting tasks stay open. History keeps up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Crew does not rescan older logs to fill gaps after time offline.
 

@@ -142,3 +142,41 @@ test('在用的 worker 超过一页时接着翻，最早派的也认得出在等
   assert.deepEqual([pages,count('worker-list')],[1,2])
   assert.equal(rows.find(r=>r.id==='d119')?.status,'waiting-coordinator');assert.deepEqual(sessions,[])
 })
+const link=(ref:string,more={})=>({kind:'dispatch',ref,latest:null,title:`事项里的 ${ref}`,agent:'claude',host:null,state:'working',startedAt:T0-2000,settledAt:null,...more})
+test('bot 列表漏掉、事项里有的派活也列出来；已不在用的、别的机器的、状态不明的不列',async()=>{
+  const {o,load}=fake()
+  o.works.b=[work('d1')]
+  o.items.b=[{number:1,title:'事项',status:'in_progress',chat:{id:'c',kind:'chat',title:'主题'},links:[link('d1'),link('lost'),link('gone'),link('away',{host:'other'}),link('odd',{state:'missing'}),link('first',{latest:'d1'}),
+    link('ended',{state:'completed',settledAt:T0-60000,report:{subject:'交付'}}),link('old',{state:'completed',settledAt:T0-25*3600000})]}]
+  o.agents=[chat('c'),chat('s1'),chat('s2')];o.workers=[active('d1','s1'),active('lost','s2')]
+  const {rows,sessions}=await load()
+  assert.deepEqual(rows.map(r=>[r.id,r.title,r.status,r.owner]),[['d1','活 d1','working','c'],['lost','事项里的 lost','working','c'],['ended','事项里的 ended','done','c']])
+  assert.deepEqual([rows[1].sessionId,rows[2].completedAt,rows[2].report?.subject],['s2',T0-60000,'交付'])
+  assert.deepEqual(sessions?.map(s=>s.id),['c'])
+})
+test('续派顶掉旧派活时，旧的按真实结束时间进已完成；一次没读到会再读，没结束的不算',async()=>{
+  const {o,load}=fake()
+  o.works.b=[work('d1'),work('x1')];o.agents=[chat('s1'),chat('s2')];o.workers=[active('d1','s1'),active('x1','s2')]
+  await load();await tick()
+  o.works.b=[work('d2',{startedAt:T0})];o.workers=[active('d2','s1')];o.agents=[chat('s1')]
+  o.show=async id=>({dispatch:id==='d1'?{status:'failed',completedAt:'2026-01-01 00:00:00'}:{status:'dispatched',completedAt:null}})
+  o.fail=args=>args.includes('d1')
+  const ids=async()=>(await load()).rows.map(r=>[r.id,r.status,r.outcome])
+  assert.deepEqual(await ids(),[['d2','working',undefined]]);await tick()
+  o.fail=()=>false;await ids();await tick()
+  const done=new Date(T0-30000).toISOString();o.show=async()=>({dispatch:{status:'failed',completedAt:done}})
+  assert.deepEqual(await ids(),[['d2','working',undefined]],'24 小时前结束的不列')
+  o.works.b=[work('d3',{startedAt:T0})];await ids();await tick()
+  assert.deepEqual(await ids(),[['d3','working',undefined],['d2','done','failed']])
+  assert.equal((await load()).rows[1].completedAt,T0-30000)
+})
+test('不是 bot 派的 worker 按在跑的会话列出并计数：没有 bot 时马上列，有 bot 时下一轮列，有 bot 没读到时不列',async()=>{
+  const {o,load}=fake();o.bots=[]
+  o.agents=[chat('mine'),chat('s1'),chat('s2','done')];o.workers=[active('d1','s1'),active('d2','s2')]
+  const working=async()=>(await load()).sessions?.filter(s=>!s.status).map(s=>s.id)
+  assert.deepEqual(await working(),['mine','s1'])
+  const other=fake();Object.assign(other.o,{agents:o.agents,workers:o.workers})
+  const listed=async()=>(await other.load()).sessions?.filter(s=>!s.status).map(s=>s.id)
+  assert.deepEqual([await listed(),await listed()],[['mine'],['mine','s1']])
+  other.o.fail=args=>args[1]==='work';assert.deepEqual(await listed(),['mine'])
+})

@@ -15,7 +15,7 @@
 - **Orca bot worker**：你的 Orca bot 通过 Orca orchestration 派出去的 agent。
 - **外派**：[Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow) 的 `dispatch` 技能起的 Codex、Claude Code、Gemini CLI。Crew 在 Claude Code 和 Codex 的会话记录里认它的启动器（`run_codex.py`、`run_claude.py`、`run_gemini.py`）。
 - **子代理**：Claude Code 用 Agent 工具开的，和 Codex 开出来的。列在开它的任务下（包括外派的 Claude Code 和 Codex）；那个聊天不是派活时，列在聊天下。在跑的计入「在干」。被停掉的 Claude Code 子代理，不管是你停的还是主会话停的，显示「已停止」，算结束。
-- **主会话**：bot 的聊天（Home 或主题聊天），或你自己开的 agent 会话。从 Orca 的 agent 状态读（`orca agent list`，由 `agent.status.changed` 保持最新），不含 Orca worker（`orca orchestration worker-list`）。
+- **主会话**：bot 的聊天（Home 或主题聊天），或你自己开的 agent 会话。从 Orca 的 agent 状态读（`orca agent list`，由 `agent.status.changed` 保持最新），不含列在派活里的 Orca worker（`orca orchestration worker-list`）。不是 bot 派的 worker 没有派活行，在跑时也列在这里。
 
 会话文件仍只扫描最近 24 小时。Crew 把看到的已完成、失败和停止的任务记在本机，最多保留 7 个自然日、200 条、192 KiB，先到哪个上限就按哪个裁剪。空闲和等待不算结束，同一台机器的同一任务只记一次。关机期间错过的记录不会从更早的日志回填。
 
