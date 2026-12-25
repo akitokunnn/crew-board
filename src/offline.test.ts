@@ -112,7 +112,7 @@ test('部分超时，或单条命令没连上但探测得通：机器只是忙�
     const busy = await source.load(orca)
     assert.deepEqual(busy.behind, [])
     assert.deepEqual(statuses(busy.rows), [['local', 'working', undefined], ['d', 'working', undefined]])
-    assert.ok(busy.warnings.some(w => w.startsWith('Studio · Agent 活动不可读')))
+    assert.ok(busy.warnings.some(w => w.startsWith('Studio · 暂时看不全谁在干')))
     taken(); await source.load(orca)
     assert.ok(taken().some(c => c.startsWith('bot work')), '下一轮照常完整读')
   }

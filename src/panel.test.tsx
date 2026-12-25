@@ -62,7 +62,7 @@ test('只有进行中且有进度才绘制进度行，时钟悬停区分等待�
   assert.equal(view.find({text:'↳ 完成任务不应显示这一行'}),null)
   assert.ok(panel.rowTooltip(waiting).startsWith('● 等待协调 AI 回复'))
   assert.ok(panel.rowTooltip({...waiting,status:'waiting-person'}).startsWith('● 等你回复'))
-  assert.ok(panel.metadata(waiting).includes('等 AI 接手'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
+  assert.ok(panel.metadata(waiting).includes('等派活的 AI'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
 test('大量完成行分页而非全树渲染，刷新不会把已展开折叠项盖回去',async()=>{
@@ -89,7 +89,7 @@ test('进行中状态词后带时长：在干安静 5 分钟以上写没动，�
   const base={...fixture.rows[4],status:'working' as const,startedAt:0,model:'',effort:'',speed:''},now=20*3600000
   assert.equal(panel.stateText({...base,since:now-4*60000},now),'在干')
   assert.equal(panel.stateText({...base,since:now-12*60000},now),'在干 12分没动')
-  assert.equal(panel.stateText({...base,status:'waiting-coordinator',since:now-18*3600000-5*60000},now),'等 AI 接手 18小时')
+  assert.equal(panel.stateText({...base,status:'waiting-coordinator',since:now-18*3600000-5*60000},now),'等派活的 AI 18小时')
   assert.equal(panel.stateText({...base,status:'waiting-person',since:now-30000},now),'等你回复 1分')
   assert.equal(panel.stateText({...base,status:'stuck',since:now-3600000},now),'卡住')
 })
@@ -462,7 +462,7 @@ test('连不上的机器：一条提示写明哪台、多久前的数据；它�
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
 test('已完成的数量上限：只在展开后写一行灰字，不占顶部警告',async()=>{
-  const limit='Bot 完成任务最多检查最新 100 条',view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({...fixture,limits:[limit]})}}),locale:'zh-CN'})
+  const limit='Bot 一天内完成超过 100 条，更早的可能没列全',view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({...fixture,limits:[limit]})}}),locale:'zh-CN'})
   const open=()=>!!view.find({label:'完成时间'})
   if(open())await view.toggle({type:'Collapsible'})
   assert.equal(view.find({text:limit}),null);assert.equal(view.findAll({type:'Callout'}).length,0)

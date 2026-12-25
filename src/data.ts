@@ -194,7 +194,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           try{
             const [w,i]=await Promise.all([readCli<{items:Work[]}>('bot','work','list','--bot',bot.id),readCli<{items:Item[];nextCursor?:string}>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(()=>{warnings.push(`${bot.name}${t(' 报告关联暂不可读')}`);return {items:[],nextCursor:undefined}})])
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
-            const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)limits.push(`${bot.name}${t(' 历史报告关联限最新 ')}${LIMIT}${t(' 条')}`)
+            const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)limits.push(`${bot.name}${t(' 较早完成的任务可能没有报告')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
             for(const {chat} of i.items)if(sessionChat(chat)){
               chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
@@ -209,7 +209,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             for(const x of w.items)if(details.has(x.dispatchId))seen.add(x.dispatchId)
             const active=w.items.filter(x=>!isSettled(x.state)),recent=w.items.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
-            const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)limits.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
+            const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)limits.push(`${bot.name}${t(' 一天内完成超过 {} 条，更早的可能没列全').replace('{}',String(LIMIT))}`)
             const candidates=[...active,...done]
             // Orca 重启时在跑的 dispatch 会短暂报结束，恢复后同一个 ID 又在干：之前看到的结束时间要作废，否则一直算已完成。
             for(const work of candidates){
@@ -229,7 +229,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })()
       activity.start()
       const [listing,{workspaces},contexts]=await Promise.all([
-        readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('Agent 活动不可读，未知不判卡'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('工作区资料暂不可读'));return {workspaces:[],truncated:false}}),contextPromise
+        readCli<{agents:Agent[];truncated?:boolean}>('agent','list').catch(()=>{warnings.push(t('暂时看不全谁在干、谁在等你、谁卡住'));return {agents:[],truncated:false}}),orca.host.call('workspace.list').catch(()=>{warnings.push(t('暂时读不到工作区，点任务可能打不开'));return {workspaces:[],truncated:false}}),contextPromise
       ])
       // worker-list 的 activity 和 attention 只用本轮结果，不能复用首发时缓存的 worker-show。
       type ActiveWorker={dispatchId:string;resource?:Worker['resource'];projection?:{stage?:{activity?:string};attention?:{categories?:string[]}}}
@@ -243,7 +243,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const pane=bySession.get(a.orcaSessionId)
         return pane?{...a,state:paneState(pane),updatedAt:pane.updatedAt}:a
       })
-      if(listing.truncated)warnings.push(t('Agent 列表受限，未返回的活动按未知处理'))
+      if(listing.truncated)warnings.push(t('agent 太多，可能漏掉在等你或卡住的'))
       const findWorkspace=workspaceIndex(workspaces),agentBySession=new Map(agents.map(a=>[a.orcaSessionId,a]))
       function current(w:Work){
         const d=details.get(w.dispatchId)?.value,resource=d?.terminalResource

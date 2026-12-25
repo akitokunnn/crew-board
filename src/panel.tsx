@@ -39,7 +39,7 @@ function updateClock(now:number){
 }
 const tone={idle:'neutral',stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success','last-seen':'neutral',done:'success'} as const
 const icon={idle:'○',stuck:'●', 'waiting-person':'●','waiting-coordinator':'●',working:'●','last-seen':'○',done:'✓'}
-const stateLabel=(row:BoardRow):string=>row.status==='last-seen'?tr('上次看到：')+stateLabel({...row,status:row.seen??'working'}):row.lead&&row.group?'':row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='idle'?tr('空闲'):row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
+const stateLabel=(row:BoardRow):string=>row.status==='last-seen'?tr('上次看到：')+stateLabel({...row,status:row.seen??'working'}):row.lead&&row.group?'':row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='idle'?tr('空闲'):row.status==='waiting-coordinator'?tr('等派活的 AI'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   updateClock(Date.now())

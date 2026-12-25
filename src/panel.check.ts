@@ -30,7 +30,7 @@ const idle={updatedAt:now,sessions:[{...laneSessions[0],status:'idle' as const}]
   {...laneRows[1],status:'waiting-person' as const},laneRows[4]]}
 // 一台配对机器刚连不上，另一台离线了几天；已完成有数量上限。
 const seen={status:'last-seen' as const,seen:'working' as const,host:'env'}
-const offline={updatedAt:now,host:{mode:'all' as const,local:'Studio-01',names:{env:'Build-02',away:'Build-03'}},limits:['Pico 完成任务最多检查最新 100 条'],
+const offline={updatedAt:now,host:{mode:'all' as const,local:'Studio-01',names:{env:'Build-02',away:'Build-03'}},limits:['Pico 一天内完成超过 100 条，更早的可能没列全'],
   behind:[{host:'env',name:'Build-02',at:now-12*MIN,offline:true},{host:'away',name:'Build-03',at:now-4*24*60*MIN,offline:true}],
   sessions:[laneSessions[0],{id:'quiet',title:'Atlas · 测试代码隔离',bot:'Atlas',host:'env',status:'last-seen' as const}],rows:[laneRows[0],{...laneRows[3],...seen,subagents:[{...sub,status:'last-seen' as const}]},fixture.rows[4]]}
 // 一眼看懂：收起的聊天里有人在等你、另一台机器卡住、几条空闲夹在在干的中间，标题和任务名都长到 300px 放不下。

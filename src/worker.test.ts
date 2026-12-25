@@ -229,22 +229,22 @@ test('完成超过 100 条但都在 24 小时外时不提示截断',async()=>{
   assert.deepEqual(result.limits,[])
   const recent=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'新',agent:'codex',state:'completed',startedAt:now-60000-i}))
   const warned=await createSource(readerOf({now,calls:[],works:recent}),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.ok(warned.limits?.some(w=>w.includes('最多检查')));assert.deepEqual(warned.warnings,[])
+  assert.ok(warned.limits?.some(w=>w.includes('一天内完成超过')));assert.deepEqual(warned.warnings,[])
 })
 test('数量上限分开放：完成任务和报告关联的只影响已完成，Agent 列表受限影响进行中判断，仍是警告',async()=>{
   const now=Date.now(),read=readerOf({now,calls:[],works:[]})
   const reader=(async(...args:string[])=>args[1]==='item'?{items:[{number:1,title:'事项',links:[],updatedAt:now}],nextCursor:'x'}:args.join(' ')==='agent list'?{agents:[],truncated:true}:read(...args)) as typeof cli
   const result=await createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.deepEqual(result.limits,['Bot 历史报告关联限最新 100 条'])
-  assert.deepEqual(result.warnings,['Agent 列表受限，未返回的活动按未知处理'])
+  assert.deepEqual(result.limits,['Bot 较早完成的任务可能没有报告'])
+  assert.deepEqual(result.warnings,['agent 太多，可能漏掉在等你或卡住的'])
 })
 test('只有已完成的数量上限时，状态栏不带 *',async()=>{
-  const main=createWorker({load:async()=>({rows:[fixture.rows[2]],warnings:[],limits:['Bot 完成任务最多检查最新 100 条'],observedAt:Date.now()}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
+  const main=createWorker({load:async()=>({rows:[fixture.rows[2]],warnings:[],limits:['Bot 一天内完成超过 100 条，更早的可能没列全'],observedAt:Date.now()}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
   const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
   try{
     for(let i=0;i<100&&(await worker.request('board.get')).updatedAt===null;i++)await new Promise(r=>setTimeout(r,10))
     assert.equal((host.callsOf('statusBar.update').at(-1) as {text:string}).text,'1 在干')
-    assert.deepEqual((await worker.request('board.get')).limits,['Bot 完成任务最多检查最新 100 条'])
+    assert.deepEqual((await worker.request('board.get')).limits,['Bot 一天内完成超过 100 条，更早的可能没列全'])
   }finally{await worker.deactivate()}})
 test('core=false 只重读本机会话，不跑 Orca CLI',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'在干',agent:'codex',state:'working',startedAt:now-1000}]}
