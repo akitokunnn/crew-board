@@ -251,9 +251,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             const doneAt=(x:Work)=>linked.get(x.dispatchId)?.link.settledAt??date(details.get(x.dispatchId)?.value?.dispatch?.completedAt)??completion.get(x.dispatchId)
             // 超过 24 小时的不显示，但详情要留着：靠它的结束时间才知道不用再读，删了下一轮又会逐条重读。
             for(const x of works)if(details.has(x.dispatchId))seen.add(x.dispatchId)
-            // 停着、事项又已经取消或完成的，没人在等它，不放进行中；再动起来 idle 会消失，自己就回来。
-            const closed=(x:Work)=>x.idle&&['done','canceled','cancelled'].includes(linked.get(x.dispatchId)?.item.status??'')
-            const active=works.filter(x=>!isSettled(x.state)&&!closed(x)),recent=works.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
+            const active=works.filter(x=>!isSettled(x.state)),recent=works.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
             const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)limits.push(`${bot.name}${t(' 一天内完成超过 {} 条，更早的可能没列全').replace('{}',String(LIMIT))}`)
             const candidates=[...active,...done]
@@ -379,7 +377,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         for(const {bot,chatByTitle,work:w,item,link} of tasks){
           const {d,worker,agent,workspace,progressAt}=current(w),checked=agent&&histories.get(agent.orcaSessionId)
           const activityAt=activityEvidence(agent,progressAt,now,quiet(w,agent,progressAt)&&checked?.updatedAt===agent.updatedAt?checked?.history:undefined)
-          rows.push(inWar(owned(withReport(mergeRow(bot,w,item,link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,item),wars.get(w.dispatchId)))
+          const row=inWar(owned(withReport(mergeRow(bot,w,item,link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,item),wars.get(w.dispatchId))
+          // 停着、事项又已经取消或完成的，没人在等它，不放进行中；再动起来自己就回来。在等人或等协调 AI 的不是停着，照常列。
+          if(row.status!=='idle'||!['done','canceled','cancelled'].includes(item?.status??''))rows.push(row)
         }
         return local?rows:remoteChildren(rows,panes)
       }

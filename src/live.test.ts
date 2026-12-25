@@ -289,3 +289,13 @@ test('终端里的 worker 认不出会话时只数一遍，读详情失败也一
   now+=11*60000;o.fail=()=>false;o.show=async()=>({dispatch:{assigneePaneKey:'p-ask'}});await load();await tick()
   assert.deepEqual(await view({core:false}),[[['d','waiting-person']],['mine','tui','far']])
 })
+test('事项已关、又被标成空闲的派活，只要在等你或等协调 AI 就照常列出；真停着的不列，它的会话也不冒出来',async()=>{
+  const {o,load}=fake(),item=(number:number,ref:string)=>({number,title:'事项',status:'done',chat:{id:'x',kind:'chat',title:'主题'},links:[link(ref)]})
+  o.works.b=['you','coordinator','stopped'].map(id=>work(id,{idle:true}));o.items.b=['you','coordinator','stopped'].map((id,i)=>item(i,id))
+  o.agents=[chat('s1','waiting'),chat('s2','done'),chat('s3','done')]
+  o.workers=[active('you','s1'),active('coordinator','s2',{projection:{attention:{categories:['input']}}}),active('stopped','s3')]
+  for(const options of [{},{core:false}]){
+    const {rows,sessions}=await load(options);await tick()
+    assert.deepEqual([rows.map(r=>[r.id,r.status]),sessions],[[['you','waiting-person'],['coordinator','waiting-coordinator']],[]])
+  }
+})
