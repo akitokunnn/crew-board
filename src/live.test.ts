@@ -338,3 +338,24 @@ test('续派顶掉的旧派活补到结束时间就当场进历史；还没补�
   const next=fake(()=>t);Object.assign(next.o,{works:o.works,agents:o.agents,workers:o.workers,show:async(id:string)=>id==='d2'?ended(id):{}})
   const b=await mount(next.source);await b.refresh();assert.deepEqual(b.history(),['d2','d1']);await b.close()
 })
+const inTeam={preamble:'=== TASK ===\nWar: 20260101-0900-demo 演示'}
+test('续派的详情没读到时先不断定归属，读到后沿续派链认出 War Room；任务书不重读',async()=>{
+  let now=T0;const {o,load}=fake(()=>now)
+  o.works.b=[work('d')];o.agents=[chat('s')];o.workers=[active('d','s')]
+  o.show=async id=>({dispatch:{followUpOf:id==='d'?'first':null}});o.brief=async id=>id==='first'?inTeam:{};o.fail=args=>args[1]==='worker-show'
+  await load();await tick();o.fail=()=>false;await load();await tick();assert.equal((await load({core:false})).rows[0].war,undefined)
+  now+=11*60000;await load();await tick()
+  assert.equal((await load({core:false})).rows[0].war?.name,'演示')
+  assert.deepEqual(o.calls.filter(a=>a[1]==='brief').map(a=>a[3]),['d','first'])
+})
+test('War Room 成员在读详情的途中就结束，补读一次任务书仍归组；一直读不到的只问五轮',async()=>{
+  const {o,load}=fake();let release:()=>void=()=>{}
+  o.works.b=[work('a'),work('b'),work('c')];o.workers=['a','b','c'].map(id=>active(id,`s${id}`))
+  o.show=id=>id==='a'?new Promise(r=>{release=()=>r({})}):Promise.resolve({dispatch:{status:'completed',completedAt:new Date(T0).toISOString()}});o.brief=async()=>inTeam;o.fail=args=>args[1]==='brief'&&args[3]==='c'
+  await load();await tick()
+  o.works.b=[work('a'),work('b',{state:'completed'}),work('c',{state:'completed'})];o.workers=[active('a','sa')]
+  await load();release();await tick()
+  for(let i=0;i<8;i++){await load();await tick()}
+  assert.deepEqual((await load({core:false})).rows.map(r=>[r.id,r.status,r.war?.name]),[['a','working','演示'],['b','done','演示'],['c','done',undefined]])
+  assert.equal(o.calls.filter(a=>a[1]==='brief'&&a[3]==='c').length,5)
+})

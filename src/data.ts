@@ -129,6 +129,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   const reports=new Map<string,string|null>()
   // dispatchId → 它所属的 war（沿续派链找到的）；null 表示确认不在 war 里。任务书不会变，读过就不再读。
   const wars=new Map<string,War|null>()
+  // 任务书读过、自己没写 war 标记的，还差续派关系才知道归谁；ended：已结束的问过几次。
+  const unmarked=new Set<string>(),endedAsked=new Map<string,number>()
   // 行和主会话每次现拼：同一份列表，后台补到的详情随时能用上。
   let lastCore:{read():Promise<{rows:BoardRow[];sessions:MainSession[]}>;warnings:string[];limits:string[];unreachable:string[];observedAt:number;workspaces:Workspace[]}|undefined
   // 补详情一次只有一轮在跑；来了新列表就换成新的清单，已经补到的不会重读。
@@ -403,10 +405,16 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 返回 undefined 表示这次没读成，不记住，下轮再读。
       const warOfDispatch=async(id:string,visited=new Set<string>()):Promise<War|null|undefined>=>{
         if(wars.has(id))return wars.get(id);if(visited.has(id))return null;visited.add(id)
-        let brief:{preamble?:string}
-        try{brief=await readCli('orchestration','brief','--dispatch',id)}catch{return}
-        const own=warOf(String(brief?.preamble??'').split('=== TASK ===').at(-1)!)
-        const prior=own?undefined:(await lookup(id,true))?.dispatch?.followUpOf
+        let own:War|undefined
+        if(!unmarked.has(id)){
+          let brief:{preamble?:string}
+          try{brief=await readCli('orchestration','brief','--dispatch',id)}catch{return}
+          own=warOf(String(brief?.preamble??'').split('=== TASK ===').at(-1)!)
+          if(!own)unmarked.add(id)
+        }
+        const d=own?undefined:await lookup(id,true),prior=d?.dispatch?.followUpOf
+        // 详情没读到，不知道它接在谁后面，不等于不在 war 里。
+        if(!own&&!d)return
         const war=own??(prior?await warOfDispatch(prior,visited):null)
         if(war!==undefined){wars.set(id,war);got=true}
         return war
@@ -449,8 +457,10 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         for(const w of all){
           if(stale())return
           const id=w.dispatchId,d=details.get(id),settled=isSettled(w.state)
-          // 只为进行中的派活读任务书；完成的沿用进行中时认出的 war。
-          await Promise.all([(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))&&lookup(id,settled,true),!settled&&warOfDispatch(id)])
+          // 进行中的派活才读任务书；这里有 War Room 时，看着在干、还没认出归属就结束了的也补读，不然它会从 War Room 里掉出来。
+          const asked=endedAsked.get(id)??0,ended=settled&&completion.has(id)&&!wars.has(id)&&asked<5&&all.some(x=>wars.get(x.dispatchId))
+          if(ended)endedAsked.set(id,asked+1)
+          await Promise.all([(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))&&lookup(id,settled,true),(!settled||ended)&&warOfDispatch(id)])
           await inheritedLaunch(details.get(id)?.value,x=>lookup(x,true))
         }
         for(const [id,x] of replaced)if(!stale()&&!date(details.get(id)?.value?.dispatch?.completedAt)){
@@ -477,7 +487,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 有 bot 没读到时不清理：它的派活只是这一轮没看见。
       if(!partial){
         for(const id of details.keys())if(!seen.has(id)){details.delete(id);completion.delete(id);previouslyActive.delete(id);reports.delete(id)}
-        for(const id of wars.keys())if(!seen.has(id))wars.delete(id)
+        for(const known of [wars,unmarked,endedAsked])for(const id of known.keys())if(!seen.has(id))known.delete(id)
       }
       await persistCore(orca)
       if(local)childStates=localChildStates(panes)
