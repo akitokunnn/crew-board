@@ -98,7 +98,7 @@ test('一轮有超时就整份不用：五分钟内照现在的显示和计数�
   // 明确报错和超时同时有：警告照写，数据仍是上次的。
   state.fail = cmd => cmd.startsWith('bot item') ? new Error('坏了') : cmd.startsWith('orchestration') ? timeout() : undefined
   const mixed = await source.load(orca, undefined, { fresh: true })
-  assert.deepEqual(mixed.warnings, ['Studio · Bot 报告关联暂不可读']); assert.equal(mixed.rows.length, 3)
+  assert.deepEqual(mixed.warnings, ['Studio · Bot 的列表暂不可读，沿用上次的']); assert.equal(mixed.rows.length, 3)
   // 只有明确报错：那一项单独警告，其余照用。
   state.fail = cmd => cmd.startsWith('bot work') ? new Error('No bot named b') : undefined
   const failed = await source.load(orca, undefined, { fresh: true })

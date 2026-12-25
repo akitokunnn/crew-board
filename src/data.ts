@@ -25,8 +25,9 @@ export type Workspace = { id: string; name: string; branch: string | null; path?
 export type TerminalAgent = { terminalId: string | null; sessionId?: string | null; state: string; stateStartedAt: number }
 export type History = { state?:string; entries?:{ kind:string; name?:string; state?:string }[]; limited?:boolean }
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
+/** kept：没等到回应、但有旧数据或默认值可用的，整轮读成了才显示。 */
 /** unreachable：bot list 报的不可达主机名（配对时存的名字），由 hosts 写成警告，已单独提示连不上的不重复写。 */
-export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];unreachable?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
+export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];kept?:string[];unreachable?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
 /** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读；filled：本机的详情在后台补到了，再用 core=false 读一次就能拿到。 */
 export type LoadOptions={core?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>;filled?:()=>void}
@@ -133,7 +134,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     plan=fill
     return filling??=(async()=>{while(plan){const f:()=>Promise<void>=plan;await f();if(plan===f)plan=undefined}})().finally(()=>{filling=undefined})
   }
-  // 每个 bot 上次读到的派活和事项，本机这一轮没读到时先用着。
+  // 每个 bot 上次读到的派活和事项，这一轮没读到时先用着。配对主机只用事项的：派活决定谁在干，要整份读到。
   type Lists={works?:Work[];items?:{items:Item[];nextCursor?:string}}
   const lastLists=new Map<string,Lists>()
   // 上一轮没结束的派活。续派后 bot work list 只留新的一条，旧的移到 replaced，补到结束时间再列进已完成。
@@ -204,8 +205,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const now=clock(),warnings:string[]=[],limits:string[]=[],unreachable:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let partial=false
       const unlisted=strays
-      // 配对主机没回应的不逐条警告：这一轮整份不用，由 remotes 合成一条提示。
-      const fail=(e:unknown,warning:string,to=warnings)=>{if(local||!isNoReply(e))to.push(warning)}
+      // 配对主机没回应的不直接警告：这一轮整份不用时，由 remotes 合成一条提示。
+      const kept:string[]=[],fail=(e:unknown,warning:string,to=warnings)=>{(local||!isNoReply(e)?to:kept).push(warning)}
       const botsPromise=(async()=>{
         if(!botCache||now-botAt>=CACHE||options?.fresh||missing()){try{botCache=await readCli('bot','list');botAt=now}catch(e){if(!botCache&&(local||!isNoReply(e)))throw e;fail(e,t('bot 列表读取失败，使用上次发现的 bot'))}}
         unreachable.push(...(botCache?.unreachable??[]).map(u=>u.name||'?'))
@@ -218,10 +219,10 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const readBot=async(bot:Bot):Promise<{context?:Context;warnings:string[];limits:string[]}>=>{
           const warnings:string[]=[],limits:string[]=[]
           try{
-            const last:Lists=local&&lastLists.get(bot.id)||{},kept=()=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))warnings.push(text)}
+            const last=lastLists.get(bot.id)??{},reuse=(e:unknown)=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))fail(e,text,warnings)}
             const [w,i]=await Promise.all([
-              readCli<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!last.works)throw e;partial=true;kept();return {items:last.works}}),
-              readCli<NonNullable<Lists['items']>>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(e=>{if(last.items)kept();else fail(e,`${bot.name}${t(' 报告关联暂不可读')}`,warnings);return last.items})
+              readCli<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!local||!last.works)throw e;partial=true;reuse(e);return {items:last.works}}),
+              readCli<NonNullable<Lists['items']>>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(e=>{if(last.items)reuse(e);else fail(e,`${bot.name}${t(' 报告关联暂不可读')}`,warnings);return last.items})
             ]).then(([w,i])=>{lastLists.set(bot.id,{works:w.items,items:i});return [w,i??{items:[],nextCursor:undefined}] as const})
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)limits.push(`${bot.name}${t(' 较早完成的任务可能没有报告')}`)
@@ -456,7 +457,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       if(local)childStates=localChildStates(panes)
       lastCore={read,warnings,limits,unreachable,observedAt:now,workspaces}
       if(local)void start(fill)
-      return {rows:await readLocal(orca,result.rows),warnings,limits,unreachable,observedAt:now,sessions:result.sessions}
+      return {rows:await readLocal(orca,result.rows),warnings,limits,kept,unreachable,observedAt:now,sessions:result.sessions}
     },
     // editor.open 只开工作区内的文件，且只在该工作区里加标签页、不切过去；先 workspace.open 才看得见。
     async openReport(orca,path){

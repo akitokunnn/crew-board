@@ -383,3 +383,24 @@ test('沿用的旧数据照常显示，但不删也不加完成记录', async ()
     } finally { await worker.deactivate() }
   }
 })
+
+test('只有标题或事项列表超时：状态照常更新，标题用已有的，事项用上次的；work 或 agent 超时仍整份留着', async () => {
+  const item = { number: 1, title: '事项', status: 'in_progress', updatedAt: Date.now(), chat: { id: 'home', kind: 'home', title: 'Home' }, links: [{ kind: 'dispatch', ref: 'd', report: { subject: '交付' } }] }
+  const state: State = { ...up(), items: [item] }, { source, orca, taken } = studio(state)
+  const read = async () => { const r = await source.load(orca, undefined, { fresh: true }), row = r.rows.find(x => x.host); return { row: [row?.status, row?.owner, row?.report?.subject], sessions: r.sessions?.map(s => [s.id, s.title, s.status]), warnings: r.warnings, behind: r.behind?.length } }
+  assert.deepEqual((await read()).row, ['working', 'home', '交付'])
+  state.work = 'completed'; state.agents = [{ orcaSessionId: 'new', state: 'waiting', title: '新会话' }]
+  state.fail = cmd => cmd.startsWith('bot work') ? timeout() : undefined
+  assert.deepEqual((await read()).row[0], 'working')
+  state.fail = cmd => cmd.startsWith('bot chats') ? timeout() : undefined
+  assert.deepEqual(await read(), { row: ['done', 'home', '交付'], sessions: [['new', '新会话', 'waiting-person']], warnings: [], behind: 0 })
+  state.fail = cmd => cmd.startsWith('bot item') ? timeout() : undefined; taken()
+  assert.deepEqual(await read(), { row: ['done', 'home', '交付'], sessions: [['new', '新会话', 'waiting-person']], warnings: ['Studio · Bot 的列表暂不可读，沿用上次的'], behind: 0 })
+  assert.equal(taken().some(c => c.startsWith('bot chats')), false, '这一轮不再等标题')
+  // 整份没读到时只有一条提示。
+  state.fail = cmd => cmd.startsWith('bot item') || cmd === 'agent list' ? timeout() : undefined
+  const lost = await read(); assert.deepEqual([lost.warnings, lost.behind], [[], 1])
+  // 从没读到过事项：派活照列，说明报告可能缺。
+  const cold = studio({ fail: cmd => cmd.startsWith('bot item') ? timeout() : undefined }), first = await cold.source.load(cold.orca)
+  assert.deepEqual([first.rows.find(r => r.host)?.status, first.warnings, first.behind], ['working', ['Studio · Bot 报告关联暂不可读'], []])
+})

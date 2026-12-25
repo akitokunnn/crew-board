@@ -17,6 +17,8 @@ const LONG_RETRY = 60000
 const SLOW_GAP = [60000, 120000]
 // 很慢的机器读全了，但还有命令要这么久：并行发多半又会超时，继续一条一条来。
 const STRAINED = 10000
+// 只管标题和报告的命令：没等到回应就用已有的，不算这一轮没读全。谁在干、谁在等不靠它们。
+const optional = (args: string[]) => args[0] === 'bot' && (args[1] === 'chats' || args[1] === 'item')
 const step = (gaps: number[], n: number) => n ? gaps[Math.min(n, gaps.length) - 1] : 0
 
 /**
@@ -34,7 +36,7 @@ type Host = {
   tried: number; misses: number; slowRounds: number
 }
 /** 一轮读取里命令的下场。迟到的回调只写自己那一轮，不碰 Host。 */
-type Round = { ok: number; failed: number; lost: number; slowest: number; down?: unknown; probe?: Promise<unknown> }
+type Round = { ok: number; failed: number; lost: number; skipped?: boolean; slowest: number; down?: unknown; probe?: Promise<unknown> }
 
 /** patientCli 和 readCli 一样，只是单条超时更长。 */
 export function createRemotes(make: (environment: string, read: typeof cli) => Source, readCli: typeof cli, patientCli: typeof cli, pairedName: (environment: string) => string | undefined) {
@@ -49,12 +51,12 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
   const probe = (environment: string) => ask(environment, patientCli, '--environment', environment).then(() => undefined, (e: unknown) => (e as { code?: unknown })?.code === 'method_not_found' ? undefined : e ?? new Error())
 
   const lanes = new Map<string, Promise<unknown>>()
-  // 单条命令连不上可能只是机器忙，再探测一次也连不上才算整台掉线。有一条没等到回应，这一轮就不会用了，剩下的不再发。
+  // 单条命令连不上可能只是机器忙，再探测一次也连不上才算整台掉线。有一条没等到回应，这一轮就不会用了，剩下的不再发；可有可无的只是同类不再发。
   const reader = (environment: string): typeof cli => <T>(...args: string[]) => {
     const r = rounds.get(environment), slow = !!hosts.get(environment)?.slowRounds && args[0] !== 'terminal'
     const run = async () => {
       // 没发出去的按连不上报：data.ts 不会把它当成问过一次。
-      if (r?.down || r?.lost) throw Object.assign(new Error('skipped'), { code: 'remote_runtime_unavailable' })
+      if (r?.down || r?.lost || r?.skipped && optional(args)) throw Object.assign(new Error('skipped'), { code: 'remote_runtime_unavailable' })
       const started = Date.now()
       try {
         const result = await (slow ? patientCli : readCli)<T>(...args, '--environment', environment)
@@ -62,7 +64,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
         return result
       } catch (e) {
         if (r && isUnreachable(e) && isUnreachable(await (r.probe ??= probe(environment)))) r.down = e
-        if (r && !r.down) isNoReply(e) ? r.lost++ : r.failed++
+        if (r && !r.down) !isNoReply(e) ? r.failed++ : optional(args) ? r.skipped = true : r.lost++
         throw e
       }
     }
@@ -119,8 +121,8 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     if (!r.lost && !machines.has(environment)) await ask(environment, patientCli, '--environment', environment).catch(() => {})
 
     const prefix = (text: string) => `${nameOf(environment)} · ${text}`, tag = <T>(row: T) => ({ ...row, host: environment })
-    const warnings = result ? [...result.warnings, ...unreachableBots(result.unreachable)] : isNoReply(error) ? [] : [`${t('读取失败')}${t('：')}${message(error)}`]
-    Object.assign(h, { warnings: warnings.map(prefix), tried: r.lost ? started : Date.now(), slowRounds: r.lost ? slow + 1 : slow && r.slowest > STRAINED ? 1 : 0 })
+    const warnings = result ? [...result.warnings, ...!r.lost && result.kept || [], ...unreachableBots(result.unreachable)] : isNoReply(error) ? [] : [`${t('读取失败')}${t('：')}${message(error)}`]
+    Object.assign(h, { warnings: warnings.map(prefix), tried: r.lost ? started : Date.now(), slowRounds: r.lost ? slow + 1 : r.skipped || slow && r.slowest > STRAINED ? 1 : 0 })
     const said = warnings.join(' | ')
     if (said !== (warned.get(environment) ?? '')) { warned.set(environment, said); if (said) log(`warnings: ${said}`) }
     if (!!h.slowRounds !== !!slow) log(h.slowRounds ? 'slow: a command got no reply' : 'answers normally again')
