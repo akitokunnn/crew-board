@@ -85,7 +85,7 @@ export function mergeRow(bot: Bot, work: Work, item?: Item, link?: ItemLink, wor
   const settled = isSettled(work.state)
   const knownCompletion=settled?date(link?.settledAt ?? detail?.dispatch?.completedAt):undefined
   const completedAt = settled ? knownCompletion ?? observedCompletion : undefined
-  const activity = isWaiting(worker?.activity) ? worker?.activity : terminal?.state ?? agent?.state ?? work.state
+  const activity = isWaiting(worker?.activity) ? worker?.activity : terminal?.state ?? agent?.state ?? worker?.activity ?? work.state
   const status = settled ? 'done' : activeStatus(activity,work.idle,worker?.asking)
   const progressAt = Math.max(work.progressUpdatedAt ?? 0, date(detail?.dispatch?.progressUpdatedAt) ?? 0, work.startedAt)
   const report = link?.report ?? (link?.pr || work.pr ? { subject: t('查看 PR'), body: '', url: link?.pr ?? work.pr ?? undefined } : undefined)

@@ -314,3 +314,8 @@ test('读列表的途中，旧派活的会话来了等待事件，读完换成�
     release();await refreshed;assert.deepEqual(await board(),[['d2','waiting-person'],['d1','done']])
   }finally{release();await w.deactivate()}
 })
+test('会话列表里没有这个 worker 时，按 worker-list 写的本轮状态算，已停的不算在干',async()=>{
+  const {o,load}=fake();o.works.b=['done','working','waiting'].map(id=>work(id))
+  o.workers=['done','working','waiting'].map(id=>active(id,`s-${id}`,{projection:{stage:{activity:id}}}))
+  assert.deepEqual((await load()).rows.map(r=>[r.id,r.status]),[['done','idle'],['working','working'],['waiting','waiting-person']])
+})
