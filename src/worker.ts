@@ -82,10 +82,11 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       }
       // agent 每动一下就来一个事件，一次推送是整份看板：状态变了立刻推，扎堆时每 burstMs 最多一次；没变的攒 activityMs。
       let nudge:{timer:ReturnType<typeof setTimeout>;due:number}|undefined,nudged=0
+      const dropNudge=()=>{if(nudge){clearTimeout(nudge.timer);timers.delete(nudge.timer);nudge=undefined}}
       const publishEvent=async(changed:boolean):Promise<void>=>{
         const now=Date.now(),due=changed?nudged+burstMs:now+activityMs
         if(nudge&&nudge.due<=due)return
-        if(nudge){clearTimeout(nudge.timer);timers.delete(nudge.timer);nudge=undefined}
+        dropNudge()
         if(due<=now){nudged=now;return publish(snapshot.error)}
         nudge={due,timer:later(()=>{nudge=undefined;if(changed)nudged=Date.now();void publish(snapshot.error)},due-now)}
       }
@@ -238,6 +239,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const switchHost=async()=>{
         const key=viewKey(),before=raw,beforeSessions=snapshot.sessions;raw=[];known=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
         const epoch=++revision;pending=undefined;again=undefined
+        // 旧主机攒着没推的不能在新主机名下推出去。
+        dropNudge();nudged=0
         protectView(orca.storage,snapshotKey(key))
         // 内存里读过的比存盘的新。
         const live=source.current?.(),stored=live?undefined:await cacheGet<Snapshot>(orca.storage,snapshotKey(key))

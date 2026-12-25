@@ -416,6 +416,22 @@ test('状态没变的事件攒着一起推，状态变了立刻推',async()=>{
     assert.equal(posts(),before+3);assert.equal((await worker.request('board.get')).rows[0].status,'working')
   }finally{await worker.deactivate()}
 })
+test('切换主机时，攒着没推的事件不会以新主机的名义推出去',async()=>{
+  let mode='';const sessions=[{id:'home',title:'Home',paneKey:'p'}]
+  const main=createWorker({viewKey:()=>mode,setMode:(m:string)=>{mode=m;return true},load:async()=>mode?new Promise<never>(()=>{}):{rows:[],sessions,warnings:[],observedAt:Date.now()-60000},open:async()=>'terminal',openPanel:async()=>{}} as unknown as Parameters<typeof createWorker>[0],{files:[],burstMs:150})
+  const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:orca=>{
+    const get=orca.storage.get.bind(orca.storage)
+    main.activate({...orca,storage:{...orca.storage,get:async(key:string)=>{if(key.endsWith(':B'))await new Promise(r=>setTimeout(r,400));return get(key)}}} as typeof orca)
+  },deactivate:main.deactivate},{host})
+  const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms)),emit=(state:string)=>worker.emit('agent.status.changed',{workspaceId:null,paneKey:'p',sessionId:'home',state,receivedAt:Date.now()} as never)
+  const wrong=()=>worker.posts.filter(p=>p.event==='board.changed'&&(p.payload as {scope?:string;sessions?:unknown[]}).scope==='B'&&(p.payload as {sessions?:unknown[]}).sessions?.length)
+  try{
+    for(let i=0;i<100&&!(await worker.request('board.get')).sessions?.length;i++)await wait(10)
+    await emit('done');await emit('working')
+    const moved=(worker.request as (m:string,p:unknown)=>Promise<unknown>)('board.host',{mode:'B'});await wait(300)
+    assert.equal(wrong().length,0);await moved;assert.equal(wrong().length,0)
+  }finally{await worker.deactivate()}
+})
 test('主会话计入状态栏并有悬停细分，事件报停立即减掉，新会话开始干会重读',async()=>{
   const rows=[{...fixture.rows[2],sessionId:'w1',report:undefined}],sessions=[{id:'home',title:'Bot · Home',paneKey:'pane-home'},{id:'topic',title:'Bot · 主题',paneKey:'pane-topic'}]
   let loads=0
