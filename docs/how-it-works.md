@@ -55,7 +55,7 @@ The session that dispatched the members, or that announced the war, is its lead.
 - Agent, running time, status, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them.
 - Tokens, the latest progress note, and the row's subagents.
 - **Report** on finished rows. It opens a linked pull request in your browser, or the report file in Orca's editor when the file is inside an Orca workspace. For a file elsewhere it shows the path. With no file, it shows the text in the panel.
-- Click the title to jump to the agent's terminal or workspace.
+- Click a title to open the agent's terminal or workspace. A dispatched run opens only when its folder is an Orca workspace. Subagent lines are not clickable.
 
 The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.
 

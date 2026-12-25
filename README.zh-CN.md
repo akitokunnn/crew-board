@@ -35,7 +35,7 @@
 - **一屏看全。** Orca bot worker，Claude Code 和 Codex 的子代理，还有用 [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow/blob/main/README.zh-CN.md) 派出的 Codex、Claude Code、Gemini CLI。自己在普通终端里手动跑的命令认不出来。
 - **有事的排前面。** 卡住的、等你回复的会高亮，并排在前面。
 - **跨电脑。** 默认把本机和每台配对的 Orca 服务器放在一起看。
-- **该有的都在行里。** 模型、思考档、用时、tokens、最新进度。点标题跳到那个 agent，点「报告」看它交了什么。
+- **该有的都在行里。** 模型、思考档、用时、tokens、最新进度。点标题打开它的终端或工作区。外派只有在工作目录是 Orca 工作区时才能打开；子代理那几行不能点。点「报告」看它交了什么。
 - **只读，不外传。** 不做统计，不上传，自己不连任何网络。
 
 ## 安装
