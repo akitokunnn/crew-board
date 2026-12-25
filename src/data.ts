@@ -363,16 +363,19 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           // 详情读到了也没写是哪个会话的，就当认不出，不去猜。
           return keys.length||!d&&!isSettled(w.state)?[{keys,place,startedAt:w.startedAt}]:[]
         })
-        const taken=new Set(holders.flatMap(h=>h.keys)),live=agents.filter(a=>a.state==='working'||isWaiting(a.state)||idle(a))
-        if(live.every(a=>taken.has(a.orcaSessionId)||a.paneKey&&taken.has(a.paneKey)||idle(a)&&!owners.has(a.orcaSessionId)))return freeSessions(live,holders,()=>false,()=>undefined,()=>false).map(session)
-        // 不是 bot 派的 worker 没有派活行，按在跑的会话列，不然哪边都没有。
-        // 有 bot 没读到时分不清，都不列；刚派的可能只是派活列表先读了，下一轮还没有行才列。
-        const ids=new Set(tasks.map(x=>x.work.dispatchId)),workers=await activeWorkers(),known=new Set(workers.map(sessionOf))
-        const busy=new Set(workers.filter(w=>partial||ids.has(w.dispatchId)||contexts.length&&!unlisted.has(w.dispatchId)).map(sessionOf))
-        const free=new Set(freeSessions(live.filter(a=>!isWaiting(a.state)&&!busy.has(a.orcaSessionId)),holders,a=>a.state==='working'&&!known.has(a.orcaSessionId)&&!chatTitles.has(a.orcaSessionId),a=>listed.get(a.orcaSessionId),(a,b)=>workspaceKey(a)===workspaceKey(b)))
+        const live=agents.filter(a=>a.state==='working'||isWaiting(a.state)||idle(a)),others=live.filter(a=>!isWaiting(a.state))
+        let free=freeSessions(others,holders,()=>false,()=>undefined,()=>false)
+        // 只剩没显示的空闲会话时，不为它们去问 worker-list。
+        if(free.some(a=>!idle(a)||owners.has(a.orcaSessionId))){
+          // 不是 bot 派的 worker 没有派活行，按在跑的会话列，不然哪边都没有。
+          // 有 bot 没读到时分不清，都不列；刚派的可能只是派活列表先读了，下一轮还没有行才列。
+          const ids=new Set(tasks.map(x=>x.work.dispatchId)),workers=await activeWorkers(),known=new Set(workers.map(sessionOf))
+          const busy=new Set(workers.filter(w=>partial||ids.has(w.dispatchId)||contexts.length&&!unlisted.has(w.dispatchId)).map(sessionOf))
+          free=freeSessions(others.filter(a=>!busy.has(a.orcaSessionId)),holders,a=>a.state==='working'&&!known.has(a.orcaSessionId)&&!chatTitles.has(a.orcaSessionId),a=>listed.get(a.orcaSessionId),(a,b)=>workspaceKey(a)===workspaceKey(b))
+        }
         // 等人回复的，除非有派活行已经写着它在等，不然一律列出来：拿不准时宁可多一条，不能漏。
         const asking=new Set(rows.filter(r=>r.status==='waiting-person').flatMap(r=>[r.sessionId,r.paneKey]))
-        const shown=live.filter(a=>free.has(a)||isWaiting(a.state)&&!asking.has(a.orcaSessionId)&&!(a.paneKey&&asking.has(a.paneKey)))
+        const shown=live.filter(a=>free.includes(a)||isWaiting(a.state)&&!asking.has(a.orcaSessionId)&&!(a.paneKey&&asking.has(a.paneKey)))
         for(const a of shown)if(!listed.has(a.orcaSessionId))listed.set(a.orcaSessionId,now)
         return shown.map(session)
       }

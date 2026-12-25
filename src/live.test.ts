@@ -412,3 +412,10 @@ test('安静太久的会话每轮最多查三个，没查过的先查，第四�
   assert.deepEqual([checked.slice(0,3),checked.slice(3,6),checked.length],[['a','b','c'],['d','a','b'],9])
   assert.deepEqual(visibleRows((await source.load(api,undefined,{core:false})).rows,now).map(r=>r.status),ids.map(()=>'stuck'))
 })
+test('派活已结束、它的会话却在等你回复时，按会话列出来；只是还在收尾的不列',async()=>{
+  const {o,load}=fake()
+  o.works.b=[work('d1',{state:'completed'}),work('d2',{state:'completed'})]
+  o.show=async id=>({dispatch:{status:'completed',completedAt:new Date(T0-1000).toISOString()},terminalResource:{endpointIncarnation:`structured:s-${id}`}})
+  o.agents=[chat('s-d1','waiting'),chat('s-d2')];await load();await tick()
+  assert.deepEqual((await load()).sessions?.map(s=>[s.id,s.status]),[['s-d1','waiting-person']])
+})
