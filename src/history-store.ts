@@ -1,6 +1,6 @@
 import { firstDay, HISTORY_KEY, HISTORY_LIMIT, rowKey } from './history'
 import { running, type BoardRow } from './protocol'
-import type { CacheStore } from './cache'
+import { cacheSet,type CacheStore } from './cache'
 
 // Orca 单键上限 256 KiB。单独保存，不占 board.changed 的推送额度。
 export const HISTORY_BYTES=192*1024
@@ -32,16 +32,17 @@ export function updateHistory(previous:BoardRow[],current:BoardRow[],now:number)
 
 // 各主机共用一个历史键；慢主机补推与本机刷新按到达顺序合并。
 export function createHistory(store:CacheStore,log:(message:string)=>void){
-  let rows:BoardRow[]|undefined,queue=Promise.resolve()
+  let rows:BoardRow[]|undefined,queue=Promise.resolve(),unsaved=false
   return {
     remember(current:BoardRow[]){
       queue=queue.then(async()=>{
         rows??=(await store.get(HISTORY_KEY) as BoardRow[]|null)??[]
         const next=updateHistory(rows,current,Date.now())
-        const json=JSON.stringify(next)
-        if(json===JSON.stringify(rows))return
-        await store.set(HISTORY_KEY,JSON.parse(json))
+        if(!unsaved&&JSON.stringify(next)===JSON.stringify(rows))return
         rows=next
+        // 没存进去的留在内存里，之后的更新一起补存；只在刚开始失败时记一行日志。
+        const failed=!await cacheSet(store,HISTORY_KEY,next),first=failed&&!unsaved
+        unsaved=failed;if(first)throw new Error('not saved')
       }).catch(()=>log('[crew] Could not read or save completed tasks'))
       return queue
     },
