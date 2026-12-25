@@ -34,7 +34,7 @@ export function createActivityReader(read:typeof cli){
     take(warnings:string[],remote:boolean,agents:Map<string,number>){
       const sample=latest
       latest=undefined
-      if(remote&&(!sample||sample.partial))warnings.push(t('远程子任务列表可能不完整'))
+      if(remote&&(!sample||sample.partial))warnings.push(t('有些子任务可能没列出来'))
       return sample?.panes.filter(p=>p.orcaSessionId&&(!pending||agents.has(p.orcaSessionId))&&p.updatedAt>=(agents.get(p.orcaSessionId)??0))??[]
     }
   }
