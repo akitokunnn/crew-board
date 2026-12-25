@@ -202,3 +202,9 @@ test('本机某个 bot 的列表一次没读到，沿用上次的：派活、归
     assert.deepEqual([now.rows,now.sessions,now.warnings],[[['d1','working','topic'],['e1','working',undefined]],[['topic','Bot b · 主题']],['Bot b 的列表暂不可读，沿用上次的']])
   }
 })
+test('事项记在别的聊天下时，派活仍归派它的聊天；来源认不出或同名不止一个时才按事项',async()=>{
+  const {o,load}=fake(),item=(number:number,id:string,title:string,links:any[]=[])=>({number,title:'事项',status:'in_progress',chat:{id,kind:'chat',title},links})
+  o.works.b=[work('d1',{source:{title:'主题'}}),work('d2',{source:{title:'另一个 worker'}}),work('d3',{source:{title:'同名'}}),work('d4',{source:{title:'同名'}})]
+  o.items.b=[item(1,'home','Home',[link('d1'),link('d2'),link('d3')]),item(2,'topic','主题'),item(3,'x','同名'),item(4,'y','同名')]
+  assert.deepEqual((await load()).rows.map(r=>[r.id,r.owner,r.chat]),[['d1','topic','Bot b · 主题'],['d2','home','Bot b · Home'],['d3','home','Bot b · Home'],['d4',undefined,'Bot b · 同名']])
+})

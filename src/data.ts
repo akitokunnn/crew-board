@@ -310,10 +310,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const progressAt=Math.max(w.progressUpdatedAt??0,date(d?.dispatch?.progressUpdatedAt)??0,w.startedAt)
         return {d,worker,sessionId,agent,workspace,progressAt}
       }
-      // 派这条活的主会话：事项所在的聊天；没关联事项时按来源标题认，同名不止一个就不认。
-      const owned=(row:BoardRow,chatByTitle:Map<string,string|null>,w:Work,item?:Item):BoardRow=>{
-        const owner=sessionChat(item?.chat)?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
-        return owner?{...row,owner}:row
+      // 派这条活的主会话：先按来源标题认，同名不止一个或认不出时，用事项所在的聊天（事项可能记在别的聊天下）。
+      const owned=(row:BoardRow,bot:Bot,chatByTitle:Map<string,string|null>,w:Work,item?:Item):BoardRow=>{
+        const source=w.source?.title&&chatByTitle.get(w.source.title)
+        if(source)return {...row,...chatInfo(bot,undefined,w),owner:source}
+        return sessionChat(item?.chat)?{...row,owner:item.chat.id}:row
       }
       // 空闲的也给，显示哪些由 worker.ts 定：它再开始干时，不用重读就能列出来。
       const mainSessions=async(rows:BoardRow[]):Promise<MainSession[]>=>{
@@ -347,7 +348,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         for(const {bot,candidates,linked,chatByTitle} of contexts)for(const w of candidates.filter(real)){
           const {d,worker,agent,workspace,progressAt}=current(w),association=linked.get(w.dispatchId),checked=agent&&histories.get(agent.orcaSessionId)
           const activityAt=activityEvidence(agent,progressAt,now,quiet(w,agent,progressAt)&&checked?.updatedAt===agent.updatedAt?checked?.history:undefined)
-          rows.push(inWar(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),chatByTitle,w,association?.item),wars.get(w.dispatchId)))
+          rows.push(inWar(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,association?.item),wars.get(w.dispatchId)))
         }
         return local?rows:remoteChildren(rows,panes)
       }
