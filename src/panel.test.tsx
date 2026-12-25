@@ -62,7 +62,7 @@ test('只有进行中且有进度才绘制进度行，时钟悬停区分等待�
   assert.equal(view.find({text:'↳ 完成任务不应显示这一行'}),null)
   assert.ok(panel.rowTooltip(waiting).startsWith('● 等待协调 AI 回复'))
   assert.ok(panel.rowTooltip({...waiting,status:'waiting-person'}).startsWith('● 等你回复'))
-  assert.ok(panel.metadata(waiting).includes('等 AI 接手'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
+  assert.ok(panel.metadata(waiting).includes('等派活的 AI'));assert.ok(panel.metadata({...waiting,status:'waiting-person'}).includes('等你回复'))
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
 test('大量完成行分页而非全树渲染，刷新不会把已展开折叠项盖回去',async()=>{
@@ -79,7 +79,7 @@ test('长完成标题独占标题行，报告移到 tokens 行并保留独立点
   const title='Windows 多模态：第一波独立评审（C1/N1/R0）',row={...fixture.rows[4],title}
   const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({subject:row.report?.subject,body:row.report?.body})}}),view=await mount(panel,{host,locale:"zh-CN"})
   await view.toggle({type:'Collapsible'})
-  assert.ok(view.find({text:'Windows 多模态：第一波独立评审（C1/…'}));assert.ok(view.find({type:'Button',text:'报告'}));assert.ok(panel.rowTooltip(row).includes(title))
+  assert.ok(view.find({text:'Windows 多模态：第一波独立…'}));assert.ok(view.find({type:'Button',text:'报告'}));assert.ok(panel.rowTooltip(row).includes(title))
   await view.press({type:'Button',text:'报告'});assert.ok(view.find({text:'这里是测试报告正文。'}))
   const {tokens:_,...withoutTokens}=row;await view.post('board.changed',{updatedAt:Date.now()+1,rows:[withoutTokens]});assert.ok(view.find({type:'Button',text:'报告'}));assert.equal(view.find({text:'123.5k tokens'}),null)
   assert.deepEqual(view.errors,[]);await view.unmount()
@@ -89,7 +89,7 @@ test('进行中状态词后带时长：在干安静 5 分钟以上写没动，�
   const base={...fixture.rows[4],status:'working' as const,startedAt:0,model:'',effort:'',speed:''},now=20*3600000
   assert.equal(panel.stateText({...base,since:now-4*60000},now),'在干')
   assert.equal(panel.stateText({...base,since:now-12*60000},now),'在干 12分没动')
-  assert.equal(panel.stateText({...base,status:'waiting-coordinator',since:now-18*3600000-5*60000},now),'等 AI 接手 18小时')
+  assert.equal(panel.stateText({...base,status:'waiting-coordinator',since:now-18*3600000-5*60000},now),'等派活的 AI 18小时')
   assert.equal(panel.stateText({...base,status:'waiting-person',since:now-30000},now),'等你回复 1分')
   assert.equal(panel.stateText({...base,status:'stuck',since:now-3600000},now),'卡住')
 })
@@ -101,13 +101,15 @@ test('English panel locale renders English chrome and report',async()=>{
   await view.unmount()
 })
 
-test('报告打不开时面板显示原因，不静默',async()=>{
+test('报告打不开时面板显示原因和文件位置，不静默',async()=>{
   const {report:_,...done}=fixture.rows[4],row={...done,reportPath:'C:/外面/report.md'}
   const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({path:row.reportPath,error:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'})}}),view=await mount(panel,{host,locale:'zh-CN'})
   // 「已完成」展开状态是带 key 的 atom，会沿用前面测试的结果。
   if(!view.find({type:'Button',text:'报告'}))await view.toggle({type:'Collapsible'})
   await view.press({type:'Button',text:'报告'})
   assert.ok(view.find({text:'打开报告失败：报告不在任何 Orca 工作区内，无法打开'}))
+  assert.ok(view.find({type:'Text',text:/报告文件：\s*C:\/外面\/report\.md/}))
+  await view.press({type:'Button',text:'关闭'})
   assert.deepEqual(view.errors,[]);await view.unmount()
 })
 test('已中止归入已完成，显示中止与接手者',()=>{
@@ -212,14 +214,46 @@ test('机器 → bot → 聊天三级：同一个 bot 的聊天收在一起，�
     assert.ok(!pico()!.text.includes('等你回复'),'展开时由聊天自己写')
     assert.ok(pico()!.text.includes('▾')&&!pico()!.text.includes('个聊天'))
     await view.press(pico()!)
-    assert.ok(pico()!.text.includes('▸')&&pico()!.text.includes('2 个聊天'),'收起的标题写明里面有几个聊天')
+    assert.ok(pico()!.text.includes('▸')&&!pico()!.text.includes('个聊天'),'有人在等你就不写藏了几个聊天')
     const home=view.findAll({type:'ListItem'}).filter(e=>e.text.includes('Home')).at(-1)!
     assert.ok(!/[▾▸]/.test(home.text),'没有内容可展开的聊天不画箭头')
     for(const text of ['活 a','活 c','活 e','迁移'])assert.equal(view.find({text}),null,text)
     assert.ok(view.find({text:'活 b'}),'别的 bot 不受影响')
     assert.ok(pico()!.text.includes('等你回复'),'收起后仍看得到有聊天在等你')
     assert.deepEqual(view.persisted.plugin['board.collapsed'],['bot:env|Pico'])
+    await view.press(groupBox(view,'Atlas')!);assert.ok(groupBox(view,'Atlas','▸','3 个聊天'),'收起的标题写明里面有几个聊天')
     assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('有人等你、有人卡住写在「进行中」右边；聊天和 War Room 收起后也看得到，离线机器上次看到的不算',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],work=(id:string,owner:string,extra:object={})=>({...base,id,title:`活 ${id}`,bot:'Pico',owner,chat:`Pico · ${owner}`,...extra})
+  const sub={id:'s',title:'核对',model:'',type:'',startedAt:now-60000,depth:1,status:'waiting-person' as const},war={id:'w',name:'第一批'}
+  const lead={...base,id:'lead',title:'领头会话',bot:'Pico',chat:'Pico · 主轴',war,lead:true,group:true},gone={status:'last-seen' as const,seen:'waiting-person' as const,host:'env'}
+  const rows=[work('a','迁移',{status:'waiting-person'}),work('b','清理',{subagents:[sub]}),work('c','检查',{status:'stuck'}),lead,work('d','主轴',{war}),work('e','远程',gone)]
+  const sessions=[{id:'主轴',title:'Pico · 主轴',bot:'Pico',status:'waiting-person' as const},{id:'远程',title:'Pico · 远程',bot:'Pico',host:'env',status:'last-seen' as const}]
+  const data={updatedAt:now,rows,sessions,host:{mode:'all' as const,names:{env:'Studio'},local:'Laptop'}}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale:'zh-CN'})
+  const badge=(text:string)=>view.findAll({type:'Badge'}).some(b=>b.text===text)
+  try{
+    assert.ok(badge('3 等你回复'));assert.ok(badge('1 卡住'))
+    assert.ok(groupBox(view,'War Room','等你回复'));assert.ok(view.find({text:'领头：主轴 · 等你回复'}))
+    for(const [title,label] of [['迁移','等你回复'],['清理','等你回复'],['检查','卡住']]){
+      if(label==='等你回复')assert.ok(!groupBox(view,title)!.text.includes(label),'展开时由任务自己写')
+      await view.press(groupBox(view,title)!)
+      assert.ok(groupBox(view,title,'▸',label),title);assert.ok(!groupBox(view,title)!.text.includes('1 条'),'有要紧的就不写藏了几条')
+    }
+    await view.press(groupBox(view,'Studio')!);assert.ok(!groupBox(view,'Studio')!.text.includes('等你回复'))
+    await view.post('board.changed',{...data,updatedAt:now+1,rows:[work('f','迁移')],sessions:[]})
+    assert.ok(!view.findAll({type:'Badge'}).some(b=>/等你回复|卡住/.test(b.text)),'没有就什么都不写')
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('英文只有一个时用单数',async()=>{
+  const now=Date.now(),row={...fixture.rows[2],owner:'topic',bot:'Pico',chat:'Pico · Topic'}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row],sessions:[]})}}),locale:'en-US'})
+  try{
+    await view.press(groupBox(view,'Topic')!);assert.ok(groupBox(view,'Topic','1 task')&&!groupBox(view,'Topic','1 tasks'))
+    await view.press(groupBox(view,'Pico')!);assert.ok(groupBox(view,'Pico','1 chat')&&!groupBox(view,'Pico','1 chats'))
   }finally{await view.unmount()}
 })
 test('English lane headings',async()=>{
@@ -410,4 +444,34 @@ test('全部主机但没有配对服务器：不多出一行机器标题',async(
     const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row],host:{mode:'all' as const,local:'Laptop',names}})}})})
     try{assert.equal(JSON.stringify(view.tree()).includes('Laptop'),shown)}finally{await view.unmount()}
   }
+})
+
+test('连不上的机器：一条提示写明哪台、多久前的数据；它的行写上次看到，不算在干',async()=>{
+  const now=Date.now(),names={env:'Studio'},old={...fixture.rows[2],id:'old',title:'远程任务',host:'env',status:'last-seen' as const,seen:'working' as const,subagents:[{id:'s',title:'审查',type:'',model:'',status:'last-seen' as const,startedAt:now-60000,depth:1}]}
+  const data={updatedAt:now,host:{mode:'all' as const,local:'Laptop',names},rows:[old],warnings:[],behind:[{host:'env',name:'Studio',at:now-12*60000,offline:true}]}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale:'zh-CN'})
+  assert.equal(view.findAll({type:'Callout'}).length,1)
+  assert.ok(view.find({text:'Studio 目前连不上，上次读到数据是 12分前，恢复后自动更新'}))
+  assert.ok(groupBox(view,'Studio','12分前的数据'));assert.equal(groupBox(view,'Studio','在干'),null)
+  assert.ok(panel.metadata(old).endsWith('上次看到：在干 · gpt-6.2-sol · high'));assert.ok(view.find({text:'○ 审查 · 状态未知'}))
+  await view.post('board.changed',{...data,updatedAt:now+1,behind:[{host:'env',name:'Studio',at:now-12*60000,offline:false}]})
+  assert.equal(view.findAll({type:'Callout'}).length,0,'只是还没读完，不当警告')
+  assert.ok(view.find({text:'Studio 正在读取，上次读到数据是 12分前'}))
+  await view.post('board.changed',{...data,updatedAt:now+1,behind:[{host:'env',name:'Studio',at:now-12*60000,offline:false,slow:true}]})
+  assert.ok(view.find({text:'Studio 响应很慢，数据是 12分前的'}));assert.equal(view.findAll({type:'Callout'}).length,0)
+  await view.post('board.changed',{...data,updatedAt:now+1,behind:[{host:'env',name:'Studio',offline:false,slow:true}]})
+  assert.ok(view.find({text:'Studio 响应很慢，还没有完整读到过它的数据'}))
+  await view.post('board.changed',{...data,updatedAt:now+1,rows:[],behind:[{host:'env',name:'Studio',at:now-4*86400000,offline:true}]})
+  assert.ok(view.find({text:'Studio 目前连不上，上次读到数据是 4天前，恢复后自动更新'}));assert.equal(view.findAll({type:'Callout'}).length,0,'离线很久只留一行灰字')
+  await view.post('board.changed',{...data,updatedAt:now+2,rows:[],behind:[{host:'env',name:'Studio',offline:true}]})
+  assert.ok(view.find({text:'Studio 目前连不上，还没有读到过它的数据，恢复后自动更新'}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+test('已完成的数量上限：只在展开后写一行灰字，不占顶部警告',async()=>{
+  const limit='Bot 一天内完成超过 100 条，更早的可能没列全',view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({...fixture,limits:[limit]})}}),locale:'zh-CN'})
+  const open=()=>!!view.find({label:'完成时间'})
+  if(open())await view.toggle({type:'Collapsible'})
+  assert.equal(view.find({text:limit}),null);assert.equal(view.findAll({type:'Callout'}).length,0)
+  await view.toggle({type:'Collapsible'});assert.ok(view.find({text:limit}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
 })

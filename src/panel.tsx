@@ -1,6 +1,6 @@
 import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, IconButton, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, running, mainWorking, workingTotal, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
-import { warGroups, type WarGroup } from './war'
+import { EMPTY, counts, longAway, recall, running, mainWorking, workingTotal, type Behind, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
+import { unsettledCount, warGroups, type WarGroup } from './war'
 import { HISTORY_KEY, dateLabel, dayStart, finishedItems, historyInView, inPeriod, rowKey } from './history'
 import { ALL_SNAPSHOT_KEY, SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
@@ -37,9 +37,9 @@ function updateClock(now:number){
   if(dayStart(now)!==dayStart(read(clock))){set(period,'today');set(completedPage,0)}
   set(clock,now)
 }
-const tone={idle:'neutral',stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success',done:'success'} as const
-const icon={idle:'○',stuck:'●', 'waiting-person':'●','waiting-coordinator':'●',working:'●',done:'✓'}
-const stateLabel=(row:BoardRow)=>row.lead&&row.group?'':row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='idle'?tr('空闲'):row.status==='waiting-coordinator'?tr('等 AI 接手'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
+const tone={idle:'neutral',stuck:'danger','waiting-person':'warning','waiting-coordinator':'neutral',working:'success','last-seen':'neutral',done:'success'} as const
+const icon={idle:'○',stuck:'●', 'waiting-person':'●','waiting-coordinator':'●',working:'●','last-seen':'○',done:'✓'}
+const stateLabel=(row:BoardRow):string=>row.status==='last-seen'?tr('上次看到：')+stateLabel({...row,status:row.seen??'working'}):row.lead&&row.group?'':row.outcome==='aborted'?[tr('已中止'),row.takenOverBy&&tr('已由 {} 接手').replace('{}',row.takenOverBy)].filter(Boolean).join(' · '):row.status==='done'?'':row.status==='idle'?tr('空闲'):row.status==='waiting-coordinator'?tr('等派活的 AI'):row.status==='waiting-person'?tr('等你回复'):row.status==='stuck'?(row.progress?.startsWith('可能已中断')?tr('可能已中断'):tr('卡住')):tr('在干')
 export function setup(ctx:PanelContext){
   void plugin.request("board.locale",{locale:env.locale}).catch(()=>{})
   updateClock(Date.now())
@@ -59,7 +59,7 @@ export function setup(ctx:PanelContext){
   const accept=(data:Snapshot)=>{if(ctx.signal.aborted)return;const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;updateClock(Math.max(Date.now(),data.updatedAt??0));trackRead(data);set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
-  if(read(snapshot).updatedAt===null)void storage.get(ALL_SNAPSHOT_KEY).then(value=>value??storage.get(SNAPSHOT_KEY)).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
+  if(read(snapshot).updatedAt===null)void storage.get(ALL_SNAPSHOT_KEY).then(value=>value??storage.get(SNAPSHOT_KEY)).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...recall(value as Snapshot),fromCache:true,enriching:true})},()=>{})
   void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)accept({...EMPTY,error:String(e)})})
 }
 async function openRow(row:BoardRow){
@@ -84,15 +84,15 @@ async function openReport(row:BoardRow){
     const r=await plugin.request('board.report',row.host?{id:row.id,host:row.host}:{id:row.id})
     if(r.opened)return
     if(r.error)say(r.error)
-    if(r.body||!r.error){set(reportDetail,{subject:r.subject??row.report?.subject,body:r.body,path:r.path});set(chosen,rowKey(row))}
+    if(r.body||r.path||!r.error){set(reportDetail,{subject:r.subject??row.report?.subject,body:r.body,path:r.path});set(chosen,rowKey(row))}
   }catch(e){say(message(e))}
 }
 function compactTitle(title:string) {
-  // 官方 Button 没有 truncate 属性；独占标题行后仍为 300px 窄栏保留省略号宽度。
+  // 官方 Button 没有 truncate 属性；按 300px 窄栏里「机器 → bot → 聊天」最深一级的宽度截断，全名在悬停里。
   const width=(ch:string)=>ch.codePointAt(0)!>255||/[WM@#]/.test(ch)?2:1
-  if([...title].reduce((n,ch)=>n+width(ch),0)<=38)return title
+  if([...title].reduce((n,ch)=>n+width(ch),0)<=30)return title
   let units=0,result=''
-  for(const ch of title){units+=width(ch);if(units>36)break;result+=ch}
+  for(const ch of title){units+=width(ch);if(units>28)break;result+=ch}
   return result+'…'
 }
 export function elapsed(start:number,end:number){
@@ -111,20 +111,20 @@ export function stateText(row:BoardRow,now=Date.now()){
 }
 export function metadata(row:BoardRow,now=Date.now()){
   const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent
-  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
+  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):row.status==='last-seen'?'':elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
 }
 export function formatTokens(tokens?:number){
   if(tokens===undefined)return ''
   return `${tokens>=999_950?(tokens/1_000_000).toFixed(2)+'m':tokens>=1000?(tokens/1000).toFixed(1)+'k':tokens} ${"tokens"}`
 }
 export function rowTooltip(row:BoardRow){
-  const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{idle:tr('○ 空闲（本轮已停，任务未结算）'),stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 等待协调 AI 回复'),working:tr('● 进行中'),done:tr('✓ 已完成')}[row.status]
+  const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{idle:tr('○ 空闲（本轮已停，任务未结算）'),stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 等待协调 AI 回复'),working:tr('● 进行中'),'last-seen':tr('○ 上次看到的状态（这台机器现在读不到）'),done:tr('✓ 已完成')}[row.status]
   return [meaning,row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
 }
 const subagentTone={...tone,done:'neutral'} as const
 export function subagentText(s:Subagent,now=Date.now()){
-  const state=s.outcome==='aborted'?tr('已停止'):s.status==='idle'?tr('空闲'):s.status==='waiting-person'?tr('等你回复'):s.status==='working'?tr('在干'):s.status==='stuck'?tr('卡住'):''
-  return [`${s.depth>1?'└ ':''}${s.outcome==='aborted'?'■':icon[s.status]} ${s.title}`,state,elapsed(s.startedAt,s.completedAt??now),formatTokens(s.tokens)].filter(Boolean).join(' · ')
+  const state=s.outcome==='aborted'?tr('已停止'):s.status==='idle'?tr('空闲'):s.status==='waiting-person'?tr('等你回复'):s.status==='working'?tr('在干'):s.status==='stuck'?tr('卡住'):s.status==='last-seen'?tr('状态未知'):''
+  return [`${s.depth>1?'└ ':''}${s.outcome==='aborted'?'■':icon[s.status]} ${s.title}`,state,s.status==='last-seen'?'':elapsed(s.startedAt,s.completedAt??now),formatTokens(s.tokens)].filter(Boolean).join(' · ')
 }
 function TaskRow({row}:{row:BoardRow}){
   const tooltip=rowTooltip(row)
@@ -132,7 +132,7 @@ function TaskRow({row}:{row:BoardRow}){
   const hasReport=row.status==='done'&&(!!row.report||!!row.reportPath),tokens=formatTokens(row.tokens)
   return <Box border={highlighted?tone[row.status]:false} background={highlighted?tone[row.status]:'none'} radius="sm" padding="xs" gap="none">
     <Row align="center" gap="xs">
-      <Box width={12} shrink={false} align="center"><Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':row.lead&&row.group&&row.status!=='stuck'?'neutral':tone[row.status]} muted={row.status==='idle'||row.status==='waiting-coordinator'||!!(row.lead&&row.group)} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text></Box>
+      <Box width={12} shrink={false} align="center"><Text tone={row.outcome==='failed'?'danger':row.outcome==='aborted'?'warning':row.lead&&row.group&&row.status!=='stuck'?'neutral':tone[row.status]} muted={row.status==='idle'||row.status==='waiting-coordinator'||row.status==='last-seen'||!!(row.lead&&row.group)} weight="semibold" size="sm">{row.outcome==='failed'?'×':row.outcome==='aborted'?'■':icon[row.status]}</Text></Box>
       <Box grow minWidth={0}><Row align="center" gap="none"><Button variant="ghost" size="xs" tooltip={tooltip} onPress={()=>openRow(row)}>{compactTitle(row.title)}</Button></Row></Box>
     </Row>
     <Box direction="row" gap="none">
@@ -141,15 +141,16 @@ function TaskRow({row}:{row:BoardRow}){
         <Text muted size="xs">{metadata(row,read(clock))}</Text>
         {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&<Text muted size="xs">{tokens}</Text>}
         {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
-        {row.subagents?.map(s=><Text key={s.id} tone={s.outcome==='aborted'?'warning':subagentTone[s.status]} muted={s.status==='done'||s.status==='idle'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
+        {row.subagents?.map(s=><Text key={s.id} tone={s.outcome==='aborted'?'warning':subagentTone[s.status]} muted={s.status==='done'||s.status==='idle'||s.status==='last-seen'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
       </Box>
     </Box>
     {read(chosen)===rowKey(row)&&read(reportDetail)&&<Box border radius="md" padding="sm" gap="xs"><Row justify="between"><Heading level={3}>{tr('报告')}</Heading><Button variant="ghost" size="xs" onPress={()=>set(chosen,null)}>{tr('关闭')}</Button></Row>{read(reportDetail)?.subject&&<Text weight="semibold">{read(reportDetail)?.subject}</Text>}{read(reportDetail)?.body&&<Text>{read(reportDetail)?.body}</Text>}{read(reportDetail)?.path&&<Text muted size="xs">{tr('报告文件：')}{read(reportDetail)?.path}</Text>}</Box>}
   </Box>
 }
+const amount=(key:Parameters<typeof tr>[0],n:number)=>{const text=tr(key).replace('{}',String(n));return n===1?text.replace(/s$/,''):text}
 export function warSummary(group:WarGroup){
   const members=group.rows.filter(r=>!r.lead),{working,stuck}=counts(group.rows)
-  return [tr('{} 个 agent').replace('{}',String(members.length)),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
+  return [amount('{} 个 agent',members.length),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
 }
 // 已完成里的 war：全部 agent 列在一起（领头在前），不再出现在普通列表里。
 function WarRoom({group}:{group:WarGroup}){
@@ -190,7 +191,8 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
       groupOf(m,k,()=>({key:k,...header(row.chat,bot,session),rows:[]})).rows.push(row)
     }else m.loose.push(row)
   }
-  for(const g of groups.values())if(g.war&&g.rows[0]?.lead)delete g.lead
+  // 领头自己有一行时不重复写；它在等你时要留着，那一行不判状态。
+  for(const g of groups.values())if(g.war&&g.rows[0]?.lead&&g.lead?.status!=='waiting-person')delete g.lead
   for(const [k,s] of [...live].sort((a,b)=>a[1].title.localeCompare(b[1].title))){
     if(!groups.has(k)&&!leads.has(k)){
       if(!showStandalone||s.status==='idle')continue
@@ -205,34 +207,41 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
 }
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 // 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
-function Header({title,open,hidden,main,working,stuck,waiting}:{title:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
-  return <Row align="center" gap="xs">
-    <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
-    <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
+// 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，标题至少留 80px。
+function Header({title,note,open,hidden,main,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
+  return <Box direction="row" wrap justify="end" gap="xs">
+    <Box direction="row" grow width={80} gap="xs">
+      <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
+      <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
+    </Box>
     <Box direction="row" shrink={false} align="center" gap="xs">
-      {open===false&&<Text muted size="xs">{hidden}</Text>}
+      {open===false&&!waiting&&!stuck&&<Text muted size="xs">{hidden}</Text>}
+      {note&&<Text muted size="xs">{note}</Text>}
       {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
       {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
       {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
     </Box>
-  </Row>
+  </Box>
 }
-const hiddenRows=(n:number)=>tr('{} 条').replace('{}',String(n))
-const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?tr('{} 个聊天').replace('{}',String(n)):hiddenRows(lanes.flatMap(laneRows).length)}
+const hiddenRows=(n:number)=>amount('{} 条',n)
+const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?amount('{} 个聊天',n):hiddenRows(lanes.flatMap(laneRows).length)}
+// 和 counts 同一口径：派出去的活和子代理。离线机器上「上次看到」的不算。
+const asking=(rows:BoardRow[])=>rows.flatMap(r=>[...(r.group?[]:[r]),...(r.subagents??[])]).filter(r=>r.status==='waiting-person').length
+const chatAsking=(group:Group)=>group.status==='waiting-person'||group.lead?.status==='waiting-person'
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
   const members=group.war?group.rows.filter(r=>!r.lead):[]
-  const ended=members.filter(r=>!running(r)).length
+  const ended=members.filter(r=>!running(r)).length,total=members.length+unsettledCount(group.rows)
   const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
       <List><ListItem key={`group:${group.key}`} onPress={group.rows.length?toggle:undefined}>
-        <Header title={group.war?'War Room':group.title} open={group.rows.length?open:undefined} hidden={hiddenRows(group.rows.length)} main={group.running&&!group.war?1:0} working={working} stuck={stuck} waiting={group.status==='waiting-person'}/>
+        <Header title={group.war?'War Room':group.title} open={group.rows.length?open:undefined} hidden={hiddenRows(group.rows.length)} main={group.running&&!group.war?1:0} working={working} stuck={stuck} waiting={chatAsking(group)||!open&&asking(group.rows)>0}/>
       </ListItem></List>
     </Box>
     {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
-      {members.length>=2&&<Progress label={`${tr('已结束')} ${ended} / ${members.length}`} value={100*ended/members.length}/>}
+      {total>=2&&<Progress label={`${tr('已结束')} ${ended} / ${total}`} value={100*ended/total}/>}
       {open&&group.lead&&<Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:group.lead.status==='idle'?` · ${tr('空闲')}`:group.lead.status==='waiting-person'?` · ${tr('等你回复')}`:''}`}</Text>}</Box>}
     {open&&group.rows.length>0&&<Box direction="row" align="stretch" paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
       {!group.war&&<Box width={14} shrink={false} align="center"><Box width={2} grow background="neutral"/></Box>}
@@ -241,7 +250,7 @@ function GroupView({group}:{group:Group}){
   </Box>
 }
 const laneRows=(lane:Lane)=>[...lane.groups.flatMap(g=>g.rows),...lane.loose]
-const laneWaiting=(lane:Lane)=>lane.groups.some(g=>g.status==='waiting-person'||g.lead?.status==='waiting-person')||laneRows(lane).some(r=>r.status==='waiting-person')
+const laneWaiting=(lane:Lane)=>lane.groups.some(chatAsking)||asking(laneRows(lane))>0
 function LaneView({lane}:{lane:Lane}){
   const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
   // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
@@ -258,11 +267,24 @@ function LaneView({lane}:{lane:Lane}){
     {open&&<Box paddingX="sm" paddingY="xs" gap="xs">{body}</Box>}
   </Box>
 }
-function MachineView({machine}:{machine:Machine}){
+function ago(b:Behind){
+  if(b.at===undefined)return
+  const ms=read(clock)-b.at,days=Math.floor(ms/86400000)
+  return days<2?shortAge(ms):`${days}${tr('天')}`
+}
+const quiet=(b:Behind)=>!b.offline||longAway(b.at,read(clock))
+function behindText(b:Behind){
+  const age=ago(b)
+  if(b.slow&&!age)return tr('{} 响应很慢，还没有完整读到过它的数据').replace('{}',b.name)
+  if(!age)return tr('{} 目前连不上，还没有读到过它的数据，恢复后自动更新').replace('{}',b.name)
+  return tr(b.slow?'{} 响应很慢，数据是 {}前的':b.offline?'{} 目前连不上，上次读到数据是 {}前，恢复后自动更新':'{} 正在读取，上次读到数据是 {}前').replace('{}',b.name).replace('{}',age)
+}
+function MachineView({machine,behind}:{machine:Machine;behind?:Behind}){
+  const age=behind&&ago(behind)
   const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
     {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} onPress={()=>toggleCollapsed(key,open)}>
-      <Header title={machine.title} open={open} hidden={hiddenChats(machine.lanes)} main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} waiting={!open&&machine.lanes.some(laneWaiting)}/>
+      <Header title={machine.title} note={age&&tr('{}前的数据').replace('{}',age)} open={open} hidden={hiddenChats(machine.lanes)} main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} waiting={!open&&machine.lanes.some(laneWaiting)}/>
     </ListItem></List></Box>}
     {open&&machine.lanes.map(l=><LaneView key={l.key} lane={l}/>)}
   </Stack>
@@ -274,7 +296,7 @@ function PageRows({rows,page,onPage}:{rows:BoardRow[];page:number;onPage:(page:n
   const total=Math.ceil(rows.length/PAGE),index=Math.min(page,Math.max(0,total-1))
   return <Stack gap="xs">{rows.slice(index*PAGE,(index+1)*PAGE).map(row=><TaskRow key={rowKey(row)} row={row}/>)}{total>1&&<Pager index={index} total={total} onPage={onPage}/>}</Stack>
 }
-function Completed({rows,archive}:{rows:BoardRow[];archive:BoardRow[]}){
+function Completed({rows,archive,limits}:{rows:BoardRow[];archive:BoardRow[];limits?:string[]}){
   const now=read(clock),open=read(completedOpen)
   const options:{value:string;label:string}[]=[{value:'today',label:tr('今天')},{value:'week',label:tr('本周')}]
   for(let i=1;i<7;i++){
@@ -295,6 +317,7 @@ function Completed({rows,archive}:{rows:BoardRow[];archive:BoardRow[]}){
         {room?<WarRoom group={room}/>:<TaskRow row={row}/>}
       </Stack>)}
       {total>1&&<Pager index={index} total={total} onPage={change}/>}
+      {!!limits?.length&&<Text muted size="xs">{limits.join(tr('；'))}</Text>}
     </Stack>
   </Collapsible>
 }
@@ -305,7 +328,8 @@ export default function Panel(){
   const matches=(r:BoardRow)=>filter==='*'||r.chatId===filter
   const rows=data.rows.filter(matches)
   const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id))
-  const list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
+  const active=rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),list=machines(active,data.sessions??[],filter==='*',data.host)
+  const waiting=asking(active)+(data.sessions??[]).filter(s=>s.status==='waiting-person'&&(filter==='*'||active.some(r=>r.owner===s.id&&r.host===s.host))).length,{stuck}=counts(active)
   const blank=!list.length&&!data.rows.length
   const loading=read(slowRead),manual=read(refreshing)
   const status=manual?tr('更新中'):data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')
@@ -322,10 +346,11 @@ export default function Panel(){
       <Box grow minWidth={164}><Select label={tr("来源聊天")} labelHidden value={filter} options={options} onChange={value=>{say('');set(chat,value);set(chosen,null);set(loosePage,{});set(completedPage,0)}}/></Box>
     </Box>
     {data.error&&<Callout tone="warning" icon="warning"><Text size="xs">{tr('读取失败，保留上次数据：')}{data.error}</Text></Callout>}
+    {data.behind?.map(b=>quiet(b)?<Text muted size="xs" key={b.host}>{behindText(b)}</Text>:<Callout tone="warning" icon="warning" key={b.host}><Text size="xs">{behindText(b)}</Text></Callout>)}
     {data.warnings?.map(w=><Callout tone="warning" icon="warning" key={w}><Text size="xs">{w}</Text></Callout>)}
     {read(actionNote)&&<Text muted size="xs">{read(actionNote)}</Text>}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m}/>)}</Stack>:loading&&blank?<Skeleton lines={2} label={tr('正在读取任务…')}/>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Row justify="between" wrap><Heading level={3}>{tr('进行中')}</Heading><Row gap="xs">{waiting>0&&<Badge tone="warning">{waiting} {tr('等你回复')}</Badge>}{stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}</Row></Row>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m} behind={data.behind?.find(b=>b.host===m.key)}/>)}</Stack>:loading&&blank?<Skeleton lines={2} label={tr('正在读取任务…')}/>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Separator/>
-    <Completed rows={rows} archive={archive.filter(matches)}/>
+    <Completed rows={rows} archive={archive.filter(matches)} limits={data.limits}/>
   </Stack>
 }

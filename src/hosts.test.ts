@@ -15,7 +15,7 @@ const environments = (async (...args: string[]) => {
 }) as typeof cli
 const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-studio' }]
 const logs: string[] = []
-const orca = { host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
+const orca = { storage: { get: async () => null, set: async () => {} }, host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
 
 test('配对的远程 Orca 认作该主机，本机、SSH 和无主机都算本机', () => {
   assert.equal(hostOfWorkspace('runtime:env%2042'), 'env 42')
@@ -187,14 +187,12 @@ test('较晚返回的旧焦点查询不能把主机切回去',async()=>{
   await source.follow(orca,'local-ws');finish();await old
   assert.equal(source.viewKey(),'')
 })
-test('远程快速列表也标注主机，避免跳转到本机',async()=>{
+test('远程的行标注主机，避免跳转到本机',async()=>{
   const source=createHostsSource(()=>({open:async()=>'terminal',openPanel:async()=>{},load:async(_o,first)=>{
     const result={rows:[row('id')],warnings:[],observedAt:1};await first?.(result);return result
   }}),environments)
   await source.follow(orca,'bot-home')
-  let host:string|undefined
-  await source.load(orca,async data=>{host=data.rows[0].host})
-  assert.equal(host,'env-studio')
+  assert.equal((await source.load(orca)).rows[0].host,'env-studio')
 })
 
 test('全主机模式列举主机失败不能悄悄显示本机为全部',async()=>{
@@ -320,7 +318,7 @@ test('启动时看全部主机：先显示它上次的快照；还没读到配�
   let release: () => void = () => {}
   const blocked = new Promise<void>(r => { release = r })
   const source = {
-    view: () => ({ mode: 'all' as const, names: {}, local: 'Laptop' }), viewKey: () => 'all', setMode: () => false, follow: async () => false,
+    view: () => ({ mode: 'all' as const, local: 'Laptop' }), viewKey: () => 'all', setMode: () => false, follow: async () => false,
     load: async () => { await blocked; return { rows: [], warnings: [], observedAt: Date.now() } },
     open: async () => 'terminal' as const, openPanel: async () => {}
   }
@@ -328,7 +326,7 @@ test('启动时看全部主机：先显示它上次的快照；还没读到配�
   const names = { 'env-studio': 'Studio' }
   for (const [storage, id, shown] of [
     [{ 'board.snapshot.v1': cached('local-cached'), 'board.snapshot.v1:all': cached('all-cached', { mode: 'all', names, local: 'Laptop' }) }, 'all-cached', names],
-    [{ 'board.snapshot.v1': cached('local-cached', { mode: 'follow', name: 'Laptop' }) }, 'local-cached', {}]
+    [{ 'board.snapshot.v1': cached('local-cached', { mode: 'follow', name: 'Laptop' }) }, 'local-cached', undefined]
   ] as const) {
     const main = createWorker(source, { files: [] })
     const worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host: mockHost({ results: { 'statusBar.update': { ok: true } }, storage }) })

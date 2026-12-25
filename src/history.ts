@@ -29,6 +29,8 @@ export function finishedItems(rows:BoardRow[],history:BoardRow[]):Finished[]{
   const merged=new Map(history.map(r=>[rowKey(r),r]))
   for(const row of rows){
     const key=rowKey(row)
+    // 只是上次看到的行，不能盖掉后来记下的完成。
+    if(row.status==='last-seen'&&merged.has(key))continue
     const savedPath=!row.host&&row.status==='done'&&!row.reportPath&&merged.get(key)?.reportPath
     merged.set(key,savedPath?{...row,reportPath:savedPath}:row)
   }
