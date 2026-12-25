@@ -214,7 +214,7 @@ test('一轮只探测一次；上次关掉时就连不上的，重启先探测�
 
 test('刚恢复时本机旧的不可达说法不再冒出来；掉线时保留它的数量上限说明', async () => {
   const state: State = { ...up(), truncated: true }, { source, orca } = studio(state)
-  const limits = ['Studio · Bot 历史报告关联限最新 100 条']
+  const limits = ['Studio · Bot 较早完成的任务可能没有报告']
   assert.deepEqual((await source.load(orca)).limits, limits)
   state.fail = refused; state.botsUnreachable = ['192.0.2.7']
   assert.deepEqual((await source.load(orca)).limits, limits)
@@ -328,7 +328,7 @@ test('机器名读不到时，间隔没到不反复问', async () => {
 })
 
 test('只有跟随时的快照：重启后机器名和数量上限说明都在', async () => {
-  const limits = ['Studio · Bot 历史报告关联限最新 100 条']
+  const limits = ['Studio · Bot 较早完成的任务可能没有报告']
   const { source, orca } = studio({ fail: refused }, new Map([[OWN, snap(Date.now(), [remote()], { scope: 'env', host: { mode: 'follow', name: 'Studio' }, limits })]]))
   const result = await source.load(orca)
   assert.deepEqual([result.behind?.[0].name, result.limits], ['Studio', limits])
