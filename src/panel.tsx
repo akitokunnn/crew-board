@@ -109,9 +109,12 @@ export function stateText(row:BoardRow,now=Date.now()){
   if(row.status==='working')return quiet>=QUIET?`${label} ${shortAge(quiet)}${tr('没动')}`:label
   return row.status==='waiting-person'||row.status==='waiting-coordinator'||row.status==='idle'?`${label} ${shortAge(quiet)}`:label
 }
+// 没结束的行状态写最前；模型名已经说明是 Claude 时不再写一遍。
 export function metadata(row:BoardRow,now=Date.now()){
-  const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent
-  return [type,row.lead&&tr('领头'),row.lead&&row.group?'':row.status==='done'?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):row.status==='last-seen'?'':elapsed(row.startedAt,now),stateText(row,now),row.model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
+  const type=row.agent==='codex'?'Codex':row.agent==='claude'?'Claude':row.agent,done=row.status==='done',lead=row.lead&&row.group
+  const time=lead||row.status==='last-seen'?'':done?(row.completedAt&&row.durationKnown!==false?elapsed(row.startedAt,row.completedAt):''):elapsed(row.startedAt,now)
+  const claude=row.agent==='claude'&&row.model.startsWith('claude-'),model=claude?row.model.slice(7):row.model,state=stateText(row,now)
+  return [...done||lead?[!claude&&type,row.lead&&tr('领头'),time,state]:[state,time,!claude&&type],model,row.effort,row.speed==='fast'?'fast':undefined].filter(v=>v&&v.toLowerCase()!=='unknown').join(' · ')
 }
 export function formatTokens(tokens?:number){
   if(tokens===undefined)return ''
@@ -119,7 +122,7 @@ export function formatTokens(tokens?:number){
 }
 export function rowTooltip(row:BoardRow){
   const meaning=row.outcome==='failed'?tr('× 已失败'):row.outcome==='aborted'?tr('■ 已中止（启动进程已结束，没有最终结果）'):{idle:tr('○ 空闲（本轮已停，任务未结算）'),stuck:tr('● 卡住（或可能已中断）'),'waiting-person':tr('● 等你回复（等待真人处理）'),'waiting-coordinator':tr('● 等待协调 AI 回复'),working:tr('● 进行中'),'last-seen':tr('○ 上次看到的状态（这台机器现在读不到）'),done:tr('✓ 已完成')}[row.status]
-  return [meaning,row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
+  return [meaning,row.status!=='done'&&[metadata(row),formatTokens(row.tokens)].filter(Boolean).join(' · '),row.chat&&`${tr('来源：')}${row.chat}`,row.workspace&&`${tr('工作区：')}${row.workspace}`,row.branch&&`${tr('分支：')}${row.branch}`,row.title,row.note&&!meaning.includes(row.note)&&generatedText(row.note,language(env.locale)),row.status!=='done'&&row.progress&&row.progress!==row.note&&`${tr('最新进度：')}${generatedText(row.progress,language(env.locale))}`].filter(Boolean).join('\n').slice(0,1000)
 }
 const subagentTone={...tone,done:'neutral'} as const
 export function subagentText(s:Subagent,now=Date.now()){
@@ -128,7 +131,7 @@ export function subagentText(s:Subagent,now=Date.now()){
 }
 function TaskRow({row}:{row:BoardRow}){
   const tooltip=rowTooltip(row)
-  const highlighted=row.status==='stuck'||row.status==='waiting-person'
+  const idle=row.status==='idle',highlighted=row.status==='stuck'||row.status==='waiting-person'
   const hasReport=row.status==='done'&&(!!row.report||!!row.reportPath),tokens=formatTokens(row.tokens)
   return <Box border={highlighted?tone[row.status]:false} background={highlighted?tone[row.status]:'none'} radius="sm" padding="xs" gap="none">
     <Row align="center" gap="xs">
@@ -138,8 +141,8 @@ function TaskRow({row}:{row:BoardRow}){
     <Box direction="row" gap="none">
       <Box width={24} shrink={false}/>
       <Box grow minWidth={0} gap="none">
-        <Text muted size="xs">{metadata(row,read(clock))}</Text>
-        {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&<Text muted size="xs">{tokens}</Text>}
+        <Text muted size="xs">{idle?stateText(row,read(clock)):metadata(row,read(clock))}</Text>
+        {hasReport?<Row align="center" gap="xs">{tokens&&<Text muted size="xs">{tokens}</Text>}<Button variant="ghost" size="xs" icon="file-text" onPress={()=>openReport(row)}>{tr('报告')}</Button></Row>:tokens&&row.status==='done'&&<Text muted size="xs">{tokens}</Text>}
         {row.status!=='done'&&row.progress?.trim()&&<Text tone={row.status==='stuck'?'danger':'neutral'} muted={row.status!=='stuck'} size="xs" truncate>↳ {generatedText(row.progress,language(env.locale)).replace(/\s+/g,' ').trim()}</Text>}
         {row.subagents?.map(s=><Text key={s.id} tone={s.outcome==='aborted'?'warning':subagentTone[s.status]} muted={s.status==='done'||s.status==='idle'||s.status==='last-seen'} size="xs" truncate>{subagentText(s,read(clock))}</Text>)}
       </Box>
@@ -208,7 +211,7 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 // 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
 // 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，标题至少留 80px。
-function Header({title,note,open,hidden,main,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
+function Header({title,note,open,hidden,main=0,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main?:number;working:number;stuck:number;waiting:boolean}){
   return <Box direction="row" wrap justify="end" gap="xs">
     <Box direction="row" grow width={80} gap="xs">
       <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
@@ -254,7 +257,7 @@ const laneWaiting=(lane:Lane)=>lane.groups.some(chatAsking)||asking(laneRows(lan
 function LaneView({lane}:{lane:Lane}){
   const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
   // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
-  const waiting=!open&&laneWaiting(lane)
+  const waiting=!open&&laneWaiting(lane),{working,stuck}=counts(laneRows(lane))
   const body=open&&<>
     {lane.groups.map(g=><GroupView key={g.key} group={g}/>)}
     {lane.loose.length>0&&<PageRows rows={lane.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[lane.key]:p})}/>}
@@ -262,7 +265,7 @@ function LaneView({lane}:{lane:Lane}){
   if(!lane.title)return <Stack gap="sm">{body}</Stack>
   return <Box border radius="md" gap="none">
     <List><ListItem key={lane.key} onPress={()=>toggleCollapsed(lane.key,open)}>
-      <Header title={lane.title} open={open} hidden={hiddenChats([lane])} main={lane.main} {...counts(laneRows(lane))} waiting={waiting}/>
+      <Header title={lane.title} open={open} hidden={hiddenChats([lane])} working={lane.main+working} stuck={stuck} waiting={waiting}/>
     </ListItem></List>
     {open&&<Box paddingX="sm" paddingY="xs" gap="xs">{body}</Box>}
   </Box>
@@ -281,10 +284,11 @@ function behindText(b:Behind){
 }
 function MachineView({machine,behind}:{machine:Machine;behind?:Behind}){
   const age=behind&&ago(behind)
+  const {working,stuck}=counts(machine.lanes.flatMap(laneRows)),main=machine.lanes.reduce((n,l)=>n+l.main,0)
   const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
     {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} onPress={()=>toggleCollapsed(key,open)}>
-      <Header title={machine.title} note={age&&tr('{}前的数据').replace('{}',age)} open={open} hidden={hiddenChats(machine.lanes)} main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} waiting={!open&&machine.lanes.some(laneWaiting)}/>
+      <Header title={machine.title} note={age&&tr('{}前的数据').replace('{}',age)} open={open} hidden={hiddenChats(machine.lanes)} working={main+working} stuck={stuck} waiting={!open&&machine.lanes.some(laneWaiting)}/>
     </ListItem></List></Box>}
     {open&&machine.lanes.map(l=><LaneView key={l.key} lane={l}/>)}
   </Stack>
