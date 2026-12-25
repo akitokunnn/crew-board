@@ -433,3 +433,15 @@ test('跟随的机器解除配对：点刷新，或它整轮拒绝后的下一�
     } finally { await worker.deactivate() }
   }
 })
+
+test('恢复快照时不带旧警告：首屏顶部和状态栏都没有，读完才显示现在的', async () => {
+  const saved = snap(Date.now(), [{ ...localRow }], { host: { mode: 'all', names: {} }, seen: {}, warnings: ['Bot 完成任务最多检查最新 100 条'] })
+  assert.equal(recall(saved).warnings, undefined)
+  const gate = deferred(), main = createWorker({ viewKey: () => 'all', load: async () => { await gate.promise; return { rows: [localRow], warnings: ['现在的'], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }, { files: [], localMs: HOUR })
+  const host = mockHost({ results: { 'statusBar.update': { ok: true } }, storage: json({ [ALL]: saved }) as never }), worker = await mountWorker({ default: main.activate, deactivate: main.deactivate }, { host })
+  const bar = () => (host.callsOf('statusBar.update').at(-1) as { text: string } | undefined)?.text
+  try {
+    await until(() => !!bar()); assert.equal(bar(), '1 在干'); assert.equal((await worker.request('board.get')).warnings, undefined)
+    gate.resolve(); await until(() => bar() === '1* 在干'); assert.deepEqual((await worker.request('board.get')).warnings, ['现在的'])
+  } finally { gate.resolve(); await worker.deactivate() }
+})

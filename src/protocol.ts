@@ -100,11 +100,11 @@ export function readTime(s: Snapshot, host: string): number | undefined {
 }
 /** 快照里配对主机的名字。跟随时存的只有它自己。 */
 export const namesIn = (s: Snapshot): Record<string, string> => s.host?.names ?? (s.scope && s.scope !== 'all' ? { [s.scope]: s.host?.name ?? s.scope } : {})
-// 存盘的快照拿出来用之前都要过这里：配对主机的状态还没核实，不能当成现在的。
+// 存盘的快照拿出来用之前都要过这里：配对主机的状态还没核实，不能当成现在的；警告说的是当时，马上会重读，不恢复。
 export function recall(s: Snapshot, now = Date.now()): Snapshot {
   const at = (host?: string) => readTime(s, host!)
   const split = <T extends { host?: string }>(list: T[] | undefined, own: boolean) => list?.filter(x => !x.host === own)
-  return { ...s,
+  return { ...s, warnings: undefined,
     rows: [...split(s.rows, true)!, ...recallRows(split(s.rows, false)!, at, now)],
     sessions: s.sessions && [...split(s.sessions, true)!, ...recallSessions(split(s.sessions, false), at, now)!],
     behind: Object.entries(namesIn(s)).flatMap(([host, name]) => at(host) === undefined ? [] : [{ host, name, at: at(host), offline: false }]) }

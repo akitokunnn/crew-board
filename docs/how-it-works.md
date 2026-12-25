@@ -76,13 +76,15 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 - Once its data is 3 hours old, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. A War Room that loses members this way does not count as completed until they are seen to end. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
 - The log gets one line when a machine goes offline and one when it is back.
 - The time each machine was last read is saved on its own. After a restart or a host switch, a machine that has not been read yet shows its saved rows in the same way. One that was offline when Orca closed is probed first and read only if it answers.
-- Old data never changes the record of finished work. A task leaves **Completed** only when a new read shows it working again.
+- Old data is only for display and never changes the record of finished work. A task leaves **Completed** only when a new read shows it working again.
 - In follow mode, if the workspace you selected may be on a machine that did not answer, Crew looks for it again every minute, or at once when you press refresh, and switches when it is found.
+- If the machine you follow is unpaired, Crew checks the paired list again when you press refresh, or when the machine rejects a whole round, and returns to this computer.
 
 ### Machines that respond slowly
 
 - When any command to a paired machine gets no reply in a round, that round is not used at all. The last complete read stays, and one muted line says so: "X is responding slowly; its data is from N ago". There is no warning per command.
-- Data from a complete read less than 5 minutes ago still shows and counts as current. After that, unfinished rows read **Last seen: Working**, are left out of the working counts, and the status bar shows `*`. After 3 hours they are withdrawn.
+- `bot chats`, which only gives titles, and `bot item list`, which only gives reports and grouping, are exceptions. Without a reply, Crew uses the titles it has and the last item list, and statuses update as usual.
+- Data from a complete read less than 5 minutes ago still shows and counts as current. After that, or when the machine has not been read in full since a restart or an outage, unfinished rows read **Last seen: Working**, are left out of the working counts, and the status bar shows `*`. After 3 hours they are withdrawn.
 - A machine that has never been read in full shows the part that was read, none of it counted as working.
 - Crew then sends that machine one command at a time and waits up to 60 seconds for each (normally 20 seconds, in parallel). The round stops at the first one without a reply. The next round starts 1 minute after the previous one started, or 2 minutes from the second such round on, and never before the previous one has ended. The normal pace returns once a full read succeeds with every command under 10 seconds. The refresh button reads at once, or right after a round that is already running.
 - An error the machine actually reports, such as a bot that does not exist, gets its own warning, and the rest of the round is used.
