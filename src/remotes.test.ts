@@ -1,6 +1,9 @@
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createWorker } from './worker'
+import { createHostsSource } from './hosts'
+import { createRemotes } from './remotes'
+import type { cli } from './cli'
 import { fixture } from './fixtures'
 import { finishedItems, HISTORY_KEY } from './history'
 import { updateHistory } from './history-store'
@@ -232,4 +235,120 @@ test('很慢的机器后来整个连不上：提示换成连不上，恢复后�
   assert.deepEqual((await source.load(orca, undefined, { fresh: true })).behind?.map(b => [b.offline, b.slow]), [[true, undefined]])
   state.fail = () => undefined
   assert.deepEqual((await source.load(orca, undefined, { fresh: true })).behind, [])
+})
+
+test('很慢的机器：单条放宽到更久、一条一条发，读得全；还吃力就保持这个节奏，轻松了才恢复并行', async () => {
+  // 每条都要 25 秒：平时的 20 秒等不到，放宽后都等得到。
+  let clock = 0, cost = 25000, active = 0, peak = 0
+  const now = Date.now(), real = Date.now
+  const run = (limit: number) => (async (...args: string[]) => {
+    peak = Math.max(peak, ++active); await Promise.resolve(); active--
+    clock += Math.min(cost, limit) / (args[0] === 'host' ? 1000 : 1)
+    if (cost > limit) throw timeout()
+    return {}
+  }) as typeof cli
+  const commands = ['bot list', 'agent list', 'worktree ps', 'bot work', 'bot item', 'worker-list']
+  const remotes = createRemotes((_e, read) => ({ load: async () => { await Promise.all(commands.map(c => read(c))); return { rows: [remote()], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }), run(20000), run(60000), () => 'Studio')
+  const orca = { log: () => {} } as unknown as OrcaWorkerApi, read = () => { peak = 0; return remotes.read(orca, 'env', false, 0) }
+  Date.now = () => now + clock
+  try {
+    await read()
+    assert.equal(remotes.present('env').behind?.slow, true); assert.ok(peak > 1)
+    clock = 61000; await read()
+    assert.equal(peak, 1); assert.equal(remotes.present('env').behind, undefined); assert.equal(remotes.present('env').data?.rows[0].status, 'working')
+    clock += 61000; await read(); assert.equal(peak, 1, '每条仍要 25 秒，不退回并行'); assert.equal(remotes.present('env').behind, undefined)
+    cost = 100; clock += 61000; await read(); assert.equal(peak, 1)
+    clock += 1000; await read(); assert.ok(peak > 1)
+  } finally { Date.now = real }
+})
+
+test('解除配对：晚到的结果、旧绑定、旧历史都作废；之后列表读不到也不回到启动时的快照；重新配对从头读', async () => {
+  const state = up(), gate = deferred(), room = studio(state, new Map([[ALL, snap(Date.now() - 1000, [remote()])]]), 20), { source, orca, taken } = room, late: BoardRow[][] = []
+  const { worker, bars } = await board(room)
+  try {
+    assert.equal(await source.follow(orca, 'ws'), false)
+    await worker.request('board.refresh'); await until(() => !!source.current()?.rows.some(r => r.host))
+    state.wait = () => gate.promise
+    await source.load(orca, undefined, { late: async r => { late.push(r.rows) }, fresh: true })
+    state.unpaired = true
+    await worker.request('board.refresh')
+    assert.deepEqual((await worker.request('board.get')).host?.names, {}, '空列表也算读到了，不沿用旧名字')
+    gate.resolve(); await new Promise(r => setTimeout(r, 60))
+    assert.equal(late.flat().some(r => r.host), false); assert.equal((await worker.request('board.get')).rows.some(r => r.host), false)
+    assert.equal(bars().at(-1), '1 在干')
+    state.listFails = true
+    assert.equal((await source.load(orca)).rows.some(r => r.host), false)
+    source.setMode('follow'); taken()
+    await source.follow(orca, 'ws')
+    assert.equal(source.viewKey(), ''); assert.deepEqual(taken(), [])
+    source.setMode('all'); state.listFails = state.unpaired = false; state.fail = refused
+    assert.equal((await source.load(orca)).rows.some(r => r.host), false, '重新配对不用解除前的数据')
+  } finally { gate.resolve(); await worker.deactivate() }
+})
+
+test('选中工作区时本机的配对列表读不到：恢复后点刷新能找到', async () => {
+  const state: State = { ...up(), listFails: true }, { source, orca } = studio(state)
+  source.setMode('follow')
+  assert.equal(await source.follow(orca, 'ws'), false)
+  state.listFails = false
+  assert.equal(await source.refocus(orca, true), true); assert.equal(source.viewKey(), 'env')
+})
+
+test('点刷新时一轮正常读取还没完：结束后补读一次，只推最后的结果', async () => {
+  const state = up(), room = studio(state, undefined, 20), { source, orca, taken } = room, gate = deferred(), late: number[] = []
+  await source.load(orca); await until(() => !!source.current()?.rows.some(r => r.host)); taken()
+  state.wait = cmd => cmd.startsWith('bot work') ? gate.promise : undefined
+  const options = { late: async () => { late.push(1) } }
+  await source.load(orca, undefined, options)
+  for (let i = 0; i < 2; i++) await source.load(orca, undefined, { ...options, fresh: true })
+  gate.resolve(); await until(() => late.length > 0); await new Promise(r => setTimeout(r, 50))
+  assert.equal(taken().filter(c => c.startsWith('bot work')).length, 2); assert.equal(late.length, 1)
+})
+
+test('没有行也要存下连不上，重启先探测；较旧快照的连不上不压过较新的正常', async () => {
+  const gate = deferred(), room = studio({ fail: refused, wait: () => gate.promise }, undefined, 20), { worker, stored } = await board(room)
+  try {
+    await worker.request('board.refresh'); gate.resolve()
+    await until(() => stored()[ALL]?.behind?.[0]?.offline === true)
+    const reboot = studio({ fail: refused }, new Map(Object.entries(stored())))
+    await reboot.source.load(reboot.orca)
+    assert.deepEqual(reboot.taken(), ['host name'])
+  } finally { gate.resolve(); await worker.deactivate() }
+  const now = Date.now(), older = snap(now - 10000, [remote()], { behind: [{ host: 'env', name: 'Studio', at: now - 10000, offline: true }] })
+  const newer = snap(now, [remote({ id: 'new' })], { scope: 'env', host: { mode: 'follow', name: 'Studio' }, behind: [] })
+  const next = studio({ fail: cmd => cmd === 'host name' ? timeout() : undefined }, new Map([[ALL, older], [OWN, newer]]))
+  assert.deepEqual((await next.source.load(next.orca)).behind, [])
+})
+
+test('机器名读不到时，间隔没到不反复问', async () => {
+  const { source, orca, taken } = studio({ fail: cmd => cmd === 'host name' || cmd === 'agent list' ? timeout() : undefined })
+  await source.load(orca); taken()
+  for (let i = 0; i < 3; i++) await source.load(orca)
+  assert.deepEqual(taken(), [])
+})
+
+test('只有跟随时的快照：重启后机器名和数量上限说明都在', async () => {
+  const limits = ['Studio · Bot 历史报告关联限最新 100 条']
+  const { source, orca } = studio({ fail: refused }, new Map([[OWN, snap(Date.now(), [remote()], { scope: 'env', host: { mode: 'follow', name: 'Studio' }, limits })]]))
+  const result = await source.load(orca)
+  assert.deepEqual([result.behind?.[0].name, result.limits], ['Studio', limits])
+})
+
+test('几台新机器都慢：先到的一台不会消掉另一台的提示', async () => {
+  const gates: Record<string, ReturnType<typeof deferred>> = { b: deferred(), c: deferred() }, late: string[][] = []
+  const source = createHostsSource(environment => ({ load: async () => { await gates[environment]?.promise; return { rows: [], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }), (async (...args: string[]) => args[0] === 'environment' ? { environments: [{ id: 'b', name: 'B' }, { id: 'c', name: 'C' }] } : {}) as typeof cli, 'Laptop', 20, 0)
+  source.setMode('all')
+  const orca = { log: () => {} } as unknown as OrcaWorkerApi, options = { late: async (r: { warnings: string[] }) => { late.push(r.warnings) } }
+  assert.deepEqual((await source.load(orca, undefined, options)).warnings, ['B 读取较慢，稍后补上', 'C 读取较慢，稍后补上'])
+  gates.b.resolve(); await until(() => late.length === 1); assert.deepEqual(late[0], ['C 读取较慢，稍后补上'])
+  gates.c.resolve(); await until(() => late.length === 2); assert.deepEqual(late[1], [])
+})
+
+test('跟随很慢的主机：刷新不等它整轮读完', async () => {
+  const gate = deferred(), room = studio({ fail: () => undefined, wait: cmd => cmd.startsWith('worktree show') ? undefined : gate.promise }, undefined, 20), { source, orca } = room
+  source.setMode('follow'); await source.follow(orca, 'ws')
+  const late: BoardRow[][] = [], started = Date.now()
+  await source.load(orca, undefined, { fresh: true, late: async r => { late.push(r.rows) } })
+  assert.ok(Date.now() - started < 1000)
+  gate.resolve(); await until(() => late.length > 0); assert.deepEqual(late[0].map(r => r.status), ['working'])
 })

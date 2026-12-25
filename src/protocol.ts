@@ -37,11 +37,13 @@ export type MainSession = { status?: 'working'|'idle'|'waiting-person'|'last-see
 export type HostMode = 'follow' | 'all'
 /** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */
 export type HostView = { mode: HostMode; name?: string; names?: Record<string, string>; local?: string }
-/** 显示的不是现在的数据的配对主机。at：最后一次读到的时刻，没读到过就没有；offline：已确认连不上；slow：最近一轮只读到一部分，at 是缺的那部分上次读到的时刻；都不是就是重启后还没读到。 */
+/** 显示的不是现在的数据的配对主机。at：最后一次读到的时刻，没读到过就没有；offline：已确认连不上；slow：最近一轮有命令没等到回应；都不是就是正在读。 */
 export type Behind = { host: string; name: string; at?: number; offline: boolean; slow?: boolean }
 /** 连不上这么久以后，「上次在干」已说明不了什么（看板里最长的无动静判定也是 3 小时）：撤下旧的进行中行，提示不再当警告。没读到过的一开始就算。 */
 export const longAway = (at: number | undefined, now = Date.now()) => at === undefined || now - at >= 3 * 60 * 60 * 1000
-/** seen：每台配对主机最后一次读到数据的时刻，没读到过的没有；早期版本的快照没有这一项。 */
+/** 这么近的数据仍按现在的状态显示和计数：平时本来也隔几十秒到几分钟才读一次。 */
+export const isRecent = (at: number | undefined, now = Date.now()) => at !== undefined && now - at < 5 * 60 * 1000
+/** seen：每台配对主机最后一次完整读到数据的时刻，没读到过的没有；早期版本的快照没有这一项。 */
 /** limits：只影响已完成列表是否完整的数量上限，和影响进行中判断的 warnings 分开放。 */
 export type Snapshot = { scope?:string; rows: BoardRow[]; sessions?: MainSession[]; updatedAt: number | null; error?: string; warnings?: string[]; limits?: string[]; behind?: Behind[]; seen?: Record<string, number>; enriching?:boolean; fromCache?:boolean; host?: HostView }
 export const EMPTY: Snapshot = { rows: [], updatedAt: null }
@@ -96,14 +98,16 @@ export function readTime(s: Snapshot, host: string): number | undefined {
   const old = s.behind?.find(b => b.host === host)
   return old ? old.at : [...s.rows, ...s.sessions ?? []].some(x => x.host === host) ? s.updatedAt ?? undefined : undefined
 }
+/** 快照里配对主机的名字。跟随时存的只有它自己。 */
+export const namesIn = (s: Snapshot): Record<string, string> => s.host?.names ?? (s.scope && s.scope !== 'all' ? { [s.scope]: s.host?.name ?? s.scope } : {})
 // 存盘的快照拿出来用之前都要过这里：配对主机的状态还没核实，不能当成现在的。
 export function recall(s: Snapshot, now = Date.now()): Snapshot {
-  const at = (host?: string) => readTime(s, host!), names = s.host?.names ?? (s.scope && s.scope !== 'all' ? { [s.scope]: s.host?.name ?? s.scope } : {})
+  const at = (host?: string) => readTime(s, host!)
   const split = <T extends { host?: string }>(list: T[] | undefined, own: boolean) => list?.filter(x => !x.host === own)
   return { ...s,
     rows: [...split(s.rows, true)!, ...recallRows(split(s.rows, false)!, at, now)],
     sessions: s.sessions && [...split(s.sessions, true)!, ...recallSessions(split(s.sessions, false), at, now)!],
-    behind: Object.entries(names).flatMap(([host, name]) => at(host) === undefined ? [] : [{ host, name, at: at(host), offline: false }]) }
+    behind: Object.entries(namesIn(s)).flatMap(([host, name]) => at(host) === undefined ? [] : [{ host, name, at: at(host), offline: false }]) }
 }
 // 卡住、等你回复置顶，其余进行中按开始时间：刷新、进度、tokens、本轮结束等协调都不改顺序，只有新增和完成才变。已完成按完成时间倒序。
 export function visibleRows(rows: BoardRow[], now: number, classifyActivity=true) {

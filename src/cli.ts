@@ -15,12 +15,12 @@ export const isNoReply = (e: unknown) => {
   const { code, killed } = (e ?? {}) as { code?: unknown; killed?: boolean }
   return !!killed && !code || ['runtime_timeout', 'remote_runtime_unavailable', 'remote_runtime_busy', 'runtime_rpc_queue_overloaded'].includes(code as string)
 }
-// environment 为空时不带 --environment（environment list 只认本机自己的 Orca，拒绝 local）。
-export function cliOn(environment?: string) {
+// timeout：单条命令最多等多久。environment 为空时不带 --environment（environment list 只认本机自己的 Orca，拒绝 local）。
+export function cliOn(environment?: string, timeout = 20000) {
   return async function <T>(...args: string[]): Promise<T> {
     const env = { ...process.env }
     for (const key of Object.keys(env)) if (/^ORCA_(TERMINAL|SESSION|BOT|RUN|DISPATCH|TASK|AGENT_SESSION|STRUCTURED_SESSION)/.test(key)) delete env[key]
-    const { stdout } = await run(executable, [...args, ...(environment ? ['--environment', environment] : []), '--json'], { env, timeout: 20000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
+    const { stdout } = await run(executable, [...args, ...(environment ? ['--environment', environment] : []), '--json'], { env, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
       .catch(e => { if (e.killed || !e.stdout?.trimStart().startsWith('{')) throw e; return e as { stdout: string } })
     const parsed = JSON.parse(stdout)
     if (!parsed.ok) throw Object.assign(new Error(parsed.error?.message ?? t('Orca CLI 读取失败')), { code: parsed.error?.code })

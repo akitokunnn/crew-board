@@ -17,11 +17,10 @@ type Pane={
 type Listing={worktrees:{agents?:Pane[]}[]; truncated?:boolean}
 // 每台机器只留一个在途查询。其他列表先到时不等它，晚到的数据给下一轮用一次。
 export function createActivityReader(read:typeof cli){
-  let run:Promise<boolean>|undefined,pending=false,latest:{panes:Pane[];partial:boolean}|undefined
+  let run=Promise.resolve(),pending=false,latest:{panes:Pane[];partial:boolean}|undefined
   return {
-    /** 读完时给出是不是没等到回应。 */
-    start():Promise<boolean>{
-      if(run&&pending)return run
+    start(){
+      if(pending)return run
       pending=true
       return run=read<Listing>('worktree','ps','--limit','100').then(listing=>{
         const panes=listing.worktrees.flatMap(w=>w.agents??[]).map(p=>({
@@ -30,8 +29,7 @@ export function createActivityReader(read:typeof cli){
           subagentObservation:p.subagentObservation,toolName:p.toolName,toolInput:p.toolInput
         }))
         latest={panes,partial:!!listing.truncated||panes.some(a=>!a.children&&!a.subagents&&!a.subagentObservation)}
-        return false
-      }).catch(e=>{latest={panes:[],partial:true};return isNoReply(e)}).finally(()=>{pending=false})
+      }).catch(e=>{latest={panes:[],partial:!isNoReply(e)}}).finally(()=>{pending=false})
     },
     take(warnings:string[],remote:boolean,agents:Map<string,number>){
       const sample=latest

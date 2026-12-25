@@ -13,7 +13,7 @@ export const localRow: BoardRow = { ...fixture.rows[2], id: 'local' }
 type Fail = (cmd: string) => Error | undefined
 
 // 一台真走 createSource 的配对主机：一个 bot、一条在干的派活、一个在跑的主会话。fail 决定每条命令怎么失败。
-export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean; wait?: (cmd: string) => Promise<unknown> | undefined; listFails?: boolean; truncated?: boolean }, storage = new Map<string, unknown>(), graceMs = 2000) {
+export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean; wait?: (cmd: string) => Promise<unknown> | undefined; listFails?: boolean; unpaired?: boolean; truncated?: boolean }, storage = new Map<string, unknown>(), graceMs = 2000) {
   const calls: string[] = [], logs: string[] = [], localCovered: (string[] | undefined)[] = []
   let active = 0
   const peak = { now: 0 }
@@ -24,7 +24,7 @@ export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: 
   }) as typeof cli
   const answer = async (args: string[]) => {
     if (args[0] === 'environment' && state.listFails) throw new Error('busy')
-    if (args[0] === 'environment') return { environments: [{ id: 'env', name: '192.0.2.7' }] }
+    if (args[0] === 'environment') return { environments: state.unpaired ? [] : [{ id: 'env', name: '192.0.2.7' }] }
     if (args.at(-2) !== '--environment') return { machineName: 'Laptop' }
     const cmd = args.slice(0, -2).join(' ')
     calls.push(cmd)

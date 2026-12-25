@@ -267,12 +267,12 @@ function ago(b:Behind){
 const quiet=(b:Behind)=>!b.offline||longAway(b.at,read(clock))
 function behindText(b:Behind){
   const age=ago(b)
-  if(b.slow&&!age)return tr('{} 响应很慢，部分数据还没读到').replace('{}',b.name)
+  if(b.slow&&!age)return tr('{} 响应很慢，还没有完整读到过它的数据').replace('{}',b.name)
   if(!age)return tr('{} 目前连不上，还没有读到过它的数据，恢复后自动更新').replace('{}',b.name)
-  return tr(b.slow?'{} 响应很慢，部分数据是 {}前的':b.offline?'{} 目前连不上，上次读到数据是 {}前，恢复后自动更新':'{} 正在读取，上次读到数据是 {}前').replace('{}',b.name).replace('{}',age)
+  return tr(b.slow?'{} 响应很慢，数据是 {}前的':b.offline?'{} 目前连不上，上次读到数据是 {}前，恢复后自动更新':'{} 正在读取，上次读到数据是 {}前').replace('{}',b.name).replace('{}',age)
 }
 function MachineView({machine,behind}:{machine:Machine;behind?:Behind}){
-  const age=behind&&!behind.slow?ago(behind):undefined
+  const age=behind&&ago(behind)
   const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
     {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} onPress={()=>toggleCollapsed(key,open)}>

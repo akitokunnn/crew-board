@@ -12,7 +12,7 @@ test('掉线：行和主会话留着但只当上次看到，整台只有一条�
   const live = await source.load(orca)
   assert.deepEqual(statuses(live.rows), [['local', 'working', undefined], ['d', 'working', undefined]])
   assert.deepEqual(live.behind, [])
-  const readAt = live.observedAt
+  const readAt = Date.now()
 
   state.fail = refused; state.botsUnreachable = ['192.0.2.7']; taken()
   const down = await source.load(orca)
@@ -70,9 +70,9 @@ test('部分超时，或单条命令没连上但探测得通：机器只是忙�
     assert.deepEqual(busy.behind?.map(b => [b.name, b.offline, b.slow]), [['Studio', false, true]])
     assert.deepEqual(busy.warnings, [], '只合成一条提示')
     assert.deepEqual(statuses(busy.rows), [['local', 'working', undefined], ['d', 'working', undefined], [CHILD, 'working', undefined]])
-    assert.deepEqual(busy.sessions?.map(s => [s.id, s.status]), [['home', 'last-seen']], '没读到的主会话留着，只当上次看到')
+    assert.deepEqual(busy.sessions?.map(s => [s.id, s.status]), [['home', undefined]], '五分钟内的照现在的显示')
     taken(); await later(61000, async () => { await source.load(orca) })
-    assert.ok(taken().some(c => c.startsWith('bot work')), '下一轮照常完整读')
+    assert.ok(taken().length > 0, '到了间隔照常再读')
   }
 })
 
@@ -83,22 +83,36 @@ test('探测超时不算连不上', async () => {
   assert.deepEqual((await source.load(orca)).behind?.map(b => b.offline), [false])
 })
 
-test('部分超时：没读到的那块沿用上次的并标明时刻，读到的照常更新；真正报错的单独警告', async () => {
+test('一轮有超时就整份不用：五分钟内照现在的显示和计数，之后写上次看到，三小时撤下；对方明确报错的照用其余部分', async () => {
   const state: Parameters<typeof studio>[0] = { fail: () => undefined, child: true }, { source, orca } = studio(state)
-  const at = (await source.load(orca)).observedAt
-  state.fail = cmd => cmd.startsWith('bot work') || cmd.startsWith('worktree ps') ? timeout() : undefined
+  await source.load(orca)
+  const at = Date.now(), rows = async () => (await source.load(orca, undefined, { fresh: true })).rows.filter(r => r.host).map(r => r.status)
+  state.fail = cmd => cmd.startsWith('bot work') ? timeout() : undefined
   const busy = await source.load(orca)
-  assert.deepEqual(statuses(busy.rows), [['local', 'working', undefined], ['d', 'last-seen', 'working'], [CHILD, 'last-seen', 'working']])
-  assert.deepEqual(busy.sessions?.map(s => [s.id, s.status]), [['home', undefined]], '主会话这轮读到了')
-  assert.ok(Math.abs(busy.behind![0].at! - at) < 50); assert.deepEqual(busy.warnings, [])
-  // 子任务恢复，派活改为对方明确报错：缺的那块不再沿用，警告单独写出来。
-  state.fail = cmd => cmd.startsWith('bot work') ? new Error('No bot named b') : cmd === 'agent list' ? timeout() : undefined
-  await later(5 * 60000, async () => {
-    const next = await source.load(orca)
-    assert.deepEqual(next.warnings, ['Studio · Bot 不可达，暂不计入该 bot'])
-    assert.deepEqual(statuses(next.rows), [['local', 'working', undefined], [CHILD, 'working', undefined]])
-    assert.ok(next.behind![0].at! >= at && next.behind![0].slow)
-  })
+  assert.deepEqual(statuses(busy.rows), [['local', 'working', undefined], ['d', 'working', undefined], [CHILD, 'working', undefined]])
+  assert.deepEqual(busy.warnings, []); assert.ok(busy.behind![0].slow && Math.abs(busy.behind![0].at! - at) < 100)
+  assert.deepEqual(busy.seen, { env: busy.behind![0].at }, '每台机器只有一个读取时间')
+  await later(4 * 60000, async () => { assert.deepEqual(await rows(), ['working', 'working']) })
+  await later(6 * 60000, async () => { assert.deepEqual(await rows(), ['last-seen', 'last-seen']) })
+  await later(3.1 * 3600000, async () => { assert.deepEqual(await rows(), []) })
+  // 明确报错和超时同时有：警告照写，数据仍是上次的。
+  state.fail = cmd => cmd.startsWith('bot item') ? new Error('坏了') : cmd.startsWith('orchestration') ? timeout() : undefined
+  const mixed = await source.load(orca, undefined, { fresh: true })
+  assert.deepEqual(mixed.warnings, ['Studio · Bot 报告关联暂不可读']); assert.equal(mixed.rows.length, 3)
+  // 只有明确报错：那一项单独警告，其余照用。
+  state.fail = cmd => cmd.startsWith('bot work') ? new Error('No bot named b') : undefined
+  const failed = await source.load(orca, undefined, { fresh: true })
+  assert.deepEqual(failed.warnings, ['Studio · Bot 不可达，暂不计入该 bot']); assert.deepEqual(failed.behind, [])
+  assert.deepEqual(statuses(failed.rows), [['local', 'working', undefined], [CHILD, 'working', undefined]])
+})
+
+test('从没完整读到过：先用读到的部分，都不算在干；冷启动只有 bot list 超时也不算整台离线', async () => {
+  const work = studio({ fail: cmd => cmd.startsWith('worktree ps') ? timeout() : undefined }), first = await work.source.load(work.orca)
+  assert.deepEqual(first.behind?.map(b => [b.at, b.offline, b.slow]), [[undefined, false, true]]); assert.deepEqual(first.seen, {})
+  assert.ok(first.rows.every(r => !r.host || r.status === 'last-seen'))
+  const cold = studio({ fail: cmd => cmd === 'bot list' ? timeout() : undefined }), result = await cold.source.load(cold.orca)
+  assert.deepEqual(result.behind?.map(b => [b.offline, b.slow]), [[false, true]])
+  assert.deepEqual(result.sessions?.map(s => [s.id, s.status]), [['home', 'last-seen']])
 })
 
 test('连续超时：重读间隔拉长、命令一条一条发；一轮全部有回应就回到原来的节奏；手动刷新立即读', async () => {
@@ -125,23 +139,21 @@ test('连续超时：重读间隔拉长、命令一条一条发；一轮全部�
   })
 })
 
-test('一轮全部超时：和连不上同样呈现，等空四条就不再发；恢复后补全，日志只各记一次', async () => {
-  const state: Parameters<typeof studio>[0] = { fail: () => undefined, child: true }, { source, orca, taken, logs } = studio(state)
-  await source.load(orca); taken()
-  state.fail = cmd => cmd === 'host name' ? undefined : timeout()
-  const silent = await source.load(orca)
-  assert.deepEqual(silent.behind?.map(b => [b.name, b.offline, b.slow]), [['Studio', true, undefined]])
-  assert.deepEqual(silent.warnings, [])
-  assert.deepEqual(statuses(silent.rows), [['local', 'working', undefined], ['d', 'last-seen', 'working'], [CHILD, 'last-seen', 'working']])
-  taken()
-  for (const minutes of [2, 5]) await later(minutes * 60000, async () => { assert.equal((await source.load(orca)).behind?.[0].offline, true) })
-  assert.ok(taken().length <= 10)
-  assert.equal(logs.length, 1)
+test('一轮什么都没等到：再问一次机器名，有回应算很慢，没回应和连不上同样呈现；日志只各记一次', async () => {
+  const state: Parameters<typeof studio>[0] = { fail: () => undefined }, { source, orca, taken, logs } = studio(state)
+  await source.load(orca)
+  state.fail = cmd => cmd === 'host name' ? undefined : timeout(); taken()
+  assert.deepEqual((await source.load(orca)).behind?.map(b => [b.offline, b.slow]), [[false, true]])
+  assert.equal(taken().filter(c => c === 'host name').length, 1)
+  state.fail = timeout; logs.length = 0
+  const silent = await source.load(orca, undefined, { fresh: true })
+  assert.deepEqual(silent.behind?.map(b => [b.offline, b.slow]), [[true, undefined]]); assert.deepEqual(silent.warnings, [])
+  assert.deepEqual(statuses(silent.rows)[1], ['d', 'last-seen', 'working'])
+  assert.equal(taken().length, 2, '很慢时等空一条就不再发，另加一次探测')
+  await later(11000, async () => { await source.load(orca) })
+  assert.deepEqual(taken(), ['host name']); assert.equal(logs.length, 1)
   state.fail = () => undefined
-  await later(8 * 60000, async () => {
-    const back = await source.load(orca)
-    assert.deepEqual(back.behind, []); assert.equal(back.rows.every(r => r.status === 'working'), true)
-  })
+  await later(60000, async () => { assert.deepEqual((await source.load(orca)).behind, []) })
   assert.equal(logs.filter(l => l.includes('reachable again')).length, 1)
 })
 
