@@ -68,7 +68,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const full=JSON.stringify([snapshot.rows,snapshot.sessions]),structure=structureOf(snapshot),now=Date.now()
         if(full===saved.full||structure===saved.structure&&now-saved.at<saveMs)return
         const state=saved
-        if(await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot)&&state===saved)saved={structure,full,at:now}
+        // 没存进去的等着补写，之后即使变回上次存过的样子也要再交一次，不然补写的是过时的。
+        const ok=await cacheSet(orca.storage,snapshotKey(viewKey()),snapshot);if(state===saved)saved=ok?{structure,full,at:now}:{structure:'',full:'',at:0}
       }
       function setRows(rows:BoardRow[],observedAt:number){
         for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)

@@ -112,7 +112,7 @@ test('重启 reader 从 storage 恢复文件偏移与 tokens/外派结果，只�
     await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+count(100)+call+'x'.repeat(1024*1024)+'\n');await appendFile(path,count(150));const restarted=createDispatchReader(home),restartedRows=await restarted.load(now,[],[row],store);assert.equal(restartedRows[0].tokens,150);assert.equal(restartedRows[1].tokens,7)
     // 大块缓存压缩后存；旧版留下的没压缩的照样能读，并在下次保存时换成压缩的。
     const local=[...values.keys()].filter(k=>k.startsWith('board.local.'));assert.ok(local.length>1);for(const k of local)assert.match(values.get(k),/^gz:/)
-    for(const k of local)values.set(k,(await packedGet<unknown>(store,k))!.value)
+    for(const k of local){const {value}=(await packedGet<unknown>(store,k))!;values.delete(k);values.set(k.replace('.v8.','.v7.'),value)}
     const upgraded=await createDispatchReader(home).load(now,[],[row],store);assert.equal(upgraded[0].tokens,150);assert.equal(upgraded[1].tokens,7)
     for(const k of local)assert.match(values.get(k),/^gz:/)
   }finally{await rm(home,{recursive:true,force:true})}
@@ -162,5 +162,41 @@ test('迁移只清掉过期的分片和日志，保留快照与当前游标',asy
     const store={keys:async()=>['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0','board.local.v7.0','board.snapshot.v1'],delete:async(k:string)=>{removed.push(k)},get:async()=>null,set:async()=>{}}
     await createDispatchReader(home).load(now,[],[],store)
     assert.deepEqual(removed,['board.local.v1.3','board.local.v5.7','board.local.logs.v1','board.local.v6.0'])
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+
+test('v7 的会话游标换算成 v8 不重读；v8 写成功才删 v7，退回旧版再升级也不少算',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','crew-v8-'))
+  try{
+    const dir=join(home,'.claude','projects','test');await mkdir(dir,{recursive:true});const path=join(dir,'s.jsonl')
+    const line=(o:object)=>JSON.stringify(o)+'\n',answer=(id:string,at:number,tokens:number,fast=false)=>line({type:'assistant',timestamp:at,message:{id,content:[],usage:{input_tokens:tokens,output_tokens:0,speed:fast?'fast':'standard'}}})
+    const prompt=line({type:'user',timestamp:1,message:{content:'You are working inside Orca. Your task ID is: task_test Your Orca session ID is: orca_session_id:s --dispatch-id ctx_v8'}})
+    await writeFile(path,prompt+answer('a',2,100,true)+answer('a',3,120)+answer('b',4,30))
+    const values=new Map<string,any>();let failing=false
+    const store={get:async(k:string)=>values.get(k)??null,keys:async()=>[...values.keys()],delete:async(k:string)=>{values.delete(k)},set:async(k:string,v:any)=>{if(failing)throw new Error('busy');values.set(k,v)}}
+    const row={id:'ctx_v8',sessionId:'s',agent:'claude',title:'t',model:'',effort:'',speed:'',chatId:'',chat:'',workspace:'',branch:'',status:'working' as const,note:'',startedAt:1,at:1,progressAt:1}
+    const load=async()=>{const [r]=await createDispatchReader(home).load(now,[],[row],store);return [r.tokens,r.speed]},cursors=(v:number)=>[...values.keys()].filter(k=>k.startsWith(`board.local.v${v}.`))
+    assert.deepEqual(await load(),[150,'fast']);assert.deepEqual([cursors(7).length,cursors(8).length],[0,8])
+    // 还原成 0.4.7 存的样子：v7 键，逐条记录。
+    const legacy=async()=>{for(const k of cursors(8)){
+      const list=(await packedGet<any[]>(store,k))!.value
+      for(const [,s] of list)for(const [,d] of s.usage.dispatches){d.entries=[{at:2,tokens:100,id:'a',fast:true},{at:3,tokens:120,id:'a',fast:false},{at:4,tokens:30,id:'b',fast:false}];delete d.fastAt}
+      values.set(k.replace('v8','v7'),list)
+    }}
+    await legacy();const v8=new Map([...values].filter(([k])=>k.startsWith('board.local.v8.')));for(const k of v8.keys())values.delete(k)
+    // 抹掉已读过的派活标记（字节数不变）：从头重读就会丢掉 tokens。
+    await writeFile(path,' '.repeat(Buffer.byteLength(prompt)-1)+'\n'+answer('a',2,100,true)+answer('a',3,120)+answer('b',4,30)+answer('c',5,70))
+    failing=true;assert.deepEqual(await load(),[220,'fast']);assert.deepEqual([cursors(7).length,cursors(8).length],[8,0])
+    failing=false;assert.deepEqual(await createDispatchReader(home).load(now,[],[row],{...store}).then(([r])=>[r.tokens,r.speed]),[220,'fast']);assert.deepEqual([cursors(7).length,cursors(8).length],[0,8])
+    // 退回旧版时它自己重新写了 v7，v8 还停在旧位置：再升级从 v8 接着读。
+    for(const [k,v] of v8)values.set(k,v);await legacy();assert.deepEqual(await load(),[220,'fast']);assert.equal(cursors(7).length,0)
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+test('启动器文件名大小写不同的 Codex 执行记录照样认得出',async()=>{
+  const home=await mkdtemp(join(process.cwd(),'.orca','case-fixture-'))
+  try{
+    const path=join(home,'rollout.jsonl')
+    await writeFile(path,JSON.stringify({type:'event_msg',timestamp:new Date(now).toISOString(),payload:{type:'item_completed',item:{type:'CommandExecution',id:'x',command:['powershell.exe','-Command','python RUN_CODEX.PY --task C:/test/x.md'],cwd:'file:///C:/test',exit_code:0,aggregated_output:'codex exit=0'}}})+'\n')
+    assert.equal((await scanTranscript(path,'codex',now)).calls.get('x')?.[0].exit,0)
   }finally{await rm(home,{recursive:true,force:true})}
 })

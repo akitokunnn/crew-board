@@ -6,7 +6,7 @@ import { claudeTokens,createUsageState,ingestUsage,enrichUsage,packDispatch,prom
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { packedGet,packedSet,type CacheStore } from './cache'
+import { cacheDelete,packedGet,packedSet,type CacheStore } from './cache'
 import { processCommandLines } from './processes'
 import { createCodexTitles } from './subagents'
 import { warOf } from './war'
@@ -179,7 +179,7 @@ const ended=(runs:Run[]|undefined,at:number)=>{for(const r of runs??[])if(r.comp
 const detaches=(tool:string,cmd:string)=>/\b(nohup|setsid|start-process|start-job)\b/i.test(cmd)||/^bash$/i.test(tool)&&/(?<![&>|])&(?![&>])/.test(withoutTextBodies(cmd))
 const RELEVANT=/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|task-notification|session_meta|turn_context/
 // Codex 会话里还没有派活时，工具输出没有可结算的对象，不必解析。
-const CODEX_START=/run_(codex|claude|gemini)\.py|session_meta|turn_context/
+const CODEX_START=/run_(codex|claude|gemini)\.py|session_meta|turn_context/i
 function ingest(state:Transcript,line:string,now:number,parse:()=>any){
   if(!RELEVANT.test(line)||state.provider==='codex'&&!state.calls.size&&!state.custom.size&&!CODEX_START.test(line))return
   let j:any;try{j=parse()}catch{return}
@@ -264,8 +264,8 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
   // v7：新增子代理被打断的标记，旧游标已越过这些行，换键重读并清掉旧键。
-  // entries 改成按列存时没换键：旧数据能原样换算（unpackDispatch），换键反而要所有人把几 GB 会话从头重读一遍。
-  const shardCount=8,keyOf=(i:number)=>`board.local.v7.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v2'
+  // v8：entries 按列存，旧版读不懂，所以换键；没有 v8 时从 v7 换算（unpackDispatch），不用重读会话，v8 存好才删 v7。
+  const shardCount=8,keyOf=(i:number)=>`board.local.v8.${i}`,oldKeyOf=(i:number)=>`board.local.v7.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v2'
   const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches].map(([id,d])=>[id,packDispatch(d)] as const)}})
   type Stored=ReturnType<typeof serial>
   const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches.map(([id,d])=>[id,unpackDispatch(d)]))}})
@@ -273,14 +273,15 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
   async function restore(store?:CacheStore){
     if(restored||!store)return;restored=true
     // 列键后只删除旧分片，不把整份旧会话摘要读进 worker。
-    if(store.keys&&store.delete)for(const key of await store.keys().catch(()=>[])){
-      if(/^board\.local\.(v[1-6]\.\d+|logs\.v1)$/.test(key))await store.delete(key).catch(()=>{})
+    const keys=store.keys&&store.delete?await store.keys().catch(()=>[]):[]
+    for(const key of keys){
+      if(/^board\.local\.(v[1-6]\.\d+|logs\.v1)$/.test(key))await cacheDelete(store,key)
     }
     for(let i=0;i<shardCount;i++){
-      const stored=await packedGet<[string,Stored][]>(store,keyOf(i));if(!stored)continue
+      const current=await packedGet<[string,Stored][]>(store,keyOf(i)),stored=current??await packedGet<[string,Stored][]>(store,oldKeyOf(i));if(!stored)continue
       for(const [path,state] of stored.value)transcripts.set(path,hydrate(state))
-      // 旧版没压缩的不记成已存，下次保存时换成压缩的。
-      if(stored.packed)saved.set(i,JSON.stringify(stored.value))
+      // 从 v7 来的不记成已存，下次保存时写成 v8。
+      if(current){saved.set(i,JSON.stringify(current.value));if(keys.includes(oldKeyOf(i)))await cacheDelete(store,oldKeyOf(i))}
     }
     const storedLogs=await packedGet<[string,{mtime:number;state:LogState}][]>(store,logKey);if(storedLogs){for(const [path,entry] of storedLogs.value)logs.set(path,entry);if(storedLogs.packed)savedLogs=JSON.stringify(storedLogs.value)}
   }
@@ -308,7 +309,7 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
     persistedAt=Date.now()
     const shards=Array.from({length:shardCount},()=>[] as [string,Stored][])
     for(const [path,s] of transcripts){const bucket=parseInt(commandKey(path).slice(0,2),16)%shardCount;shards[bucket].push([path,serial(s)])}
-    for(let i=0;i<shardCount;i++){const sig=JSON.stringify(shards[i]);if(sig!==saved.get(i)&&await packedSet(store,keyOf(i),sig))saved.set(i,sig)}
+    for(let i=0;i<shardCount;i++){const sig=JSON.stringify(shards[i]);if(sig!==saved.get(i)&&await packedSet(store,keyOf(i),sig,oldKeyOf(i)))saved.set(i,sig)}
     const logEntries=[...logs],sig=JSON.stringify(logEntries);if(sig!==savedLogs&&await packedSet(store,logKey,sig))savedLogs=sig
   }
   return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>{

@@ -32,17 +32,16 @@ export function updateHistory(previous:BoardRow[],current:BoardRow[],now:number)
 
 // 各主机共用一个历史键；慢主机补推与本机刷新按到达顺序合并。
 export function createHistory(store:CacheStore,log:(message:string)=>void){
-  let rows:BoardRow[]|undefined,queue=Promise.resolve(),unsaved=false
+  let rows:BoardRow[]|undefined,queue=Promise.resolve()
   return {
     remember(current:BoardRow[]){
       queue=queue.then(async()=>{
         rows??=(await store.get(HISTORY_KEY) as BoardRow[]|null)??[]
         const next=updateHistory(rows,current,Date.now())
-        if(!unsaved&&JSON.stringify(next)===JSON.stringify(rows))return
+        if(JSON.stringify(next)===JSON.stringify(rows))return
+        // 没存进去的由 cacheSet 到点补写，内存里先用新的。
         rows=next
-        // 没存进去的留在内存里，之后的更新一起补存；只在刚开始失败时记一行日志。
-        const failed=!await cacheSet(store,HISTORY_KEY,next),first=failed&&!unsaved
-        unsaved=failed;if(first)throw new Error('not saved')
+        if(!await cacheSet(store,HISTORY_KEY,next))throw new Error('not saved')
       }).catch(()=>log('[crew] Could not read or save completed tasks'))
       return queue
     },
