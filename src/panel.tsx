@@ -211,14 +211,14 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
 }
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 // 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
-// 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，标题至少留 80px。
+// 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，一行还放不下就逐个再换，标题至少留 80px。
 function Header({title,note,open,hidden,main=0,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main?:number;working:number;stuck:number;waiting:boolean}){
   return <Box direction="row" wrap justify="end" gap="xs">
     <Box direction="row" grow width={80} gap="xs">
       <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
       <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
     </Box>
-    <Box direction="row" shrink={false} align="center" gap="xs">
+    <Box direction="row" wrap justify="end" align="center" gap="xs">
       {open===false&&!waiting&&!stuck&&<Text muted size="xs">{hidden}</Text>}
       {note&&<Text muted size="xs">{note}</Text>}
       {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
