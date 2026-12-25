@@ -230,23 +230,37 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         // 配对主机上的 bot 也在列表里，但 bot work / item 只认本机 bot。
         return botCache?.bots.filter(b=>!b.server)??[]
       })()
+      // 事项停在等你定的聊天。派活读不到时也要有，不放在 context 里。
+      const asks=new Set<string>()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{
-        type Context=BotWorks&{reused:boolean;asks:string[]}
+        type Context=BotWorks&{reused:boolean}
         const readBot=async(bot:Bot):Promise<{context?:Context;warnings:string[];limits:string[]}>=>{
           const warnings:string[]=[],limits:string[]=[]
-          let reused=false
+          let reused=false,lost:{error:unknown}|undefined
           try{
             const last=lastLists.get(bot.id)??{},reuse=(e:unknown)=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))fail(e,text,warnings)}
             const [w,i]=await Promise.all([
-              list<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!local||!last.works)throw e;partial=reused=true;reuse(e);return {items:last.works}}),
+              list<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!local||!last.works){lost={error:e};return {items:[]}}partial=reused=true;reuse(e);return {items:last.works}}),
               list<NonNullable<Lists['items']>>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(e=>{if(last.items)reuse(e);else fail(e,`${bot.name}${t(' 报告关联暂不可读')}`,warnings);return last.items})
-            ]).then(([w,i])=>{lastLists.set(bot.id,{...last,works:w.items,items:i});return [w,i??{items:[],nextCursor:undefined}] as const})
+            ]).then(([w,i])=>{lastLists.set(bot.id,{...last,works:lost?last.works:w.items,items:i});return [w,i??{items:[],nextCursor:undefined}] as const})
+            for(const {chat} of i.items)if(sessionChat(chat))chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
+            // 事项按最近动静排，久没动的待答问题会被挤出这一页；总数对不上才另查一次，只补待答的聊天。
+            let waiting=i.items.filter(x=>x.status==='needs_you')
+            if((i.counts?.needs_you??0)>waiting.length){
+              const more=await list<{items:Item[]}>('bot','item','list','--bot',bot.id,'--status','needs_you','--limit',String(LIMIT)).then(r=>r.items,e=>{if(last.waiting)reuse(e);else fail(e,`${bot.name}${t('：')}${t('暂时看不全谁在干、谁在等你、谁卡住')}`,warnings);return last.waiting})
+              if(more){
+                lastLists.set(bot.id,{...lastLists.get(bot.id),waiting:more});waiting=[...waiting,...more.filter(x=>!i.items.some(y=>y.number===x.number))]
+                for(const {chat} of more)if(sessionChat(chat))chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
+              }
+            }
+            for(const x of waiting)if(x.question&&sessionChat(x.chat))asks.add(x.chat.id)
+            // 派活没读到就到此为止，这个 bot 的事项和聊天归属已经记下了。
+            if(lost)throw lost.error
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
             const lastItem=i.items.at(-1);if(i.nextCursor&&lastItem?.updatedAt&&now-lastItem.updatedAt<DAY)limits.push(`${bot.name}${t(' 较早完成的任务可能没有报告')}`)
             const linked=new Map<string,{item:Item;link:ItemLink}>(),existing=new Set(w.items.map(x=>x.dispatchId)),chatByTitle=new Map<string,string|null>()
             for(const {chat} of i.items)if(sessionChat(chat)){
-              chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
               // 同名聊天不止一个时，没关联事项的派活不靠标题认主会话。
               const known=chatByTitle.get(chat.title);chatByTitle.set(chat.title,known===undefined||known===chat.id?chat.id:null)
             }
@@ -278,17 +292,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
                 previouslyActive.add(id);completion.delete(id)
               }
             }
-            // 事项按最近动静排，久没动的待答问题会被挤出这一页；总数对不上才另查一次，只补待答的聊天。
-            let waiting=i.items.filter(x=>x.status==='needs_you')
-            if((i.counts?.needs_you??0)>waiting.length){
-              const more=await list<{items:Item[]}>('bot','item','list','--bot',bot.id,'--status','needs_you','--limit',String(LIMIT)).then(r=>r.items,e=>{if(last.waiting)reuse(e);else fail(e,`${bot.name}${t('：')}${t('暂时看不全谁在干、谁在等你、谁卡住')}`,warnings);return last.waiting})
-              if(more){
-                lastLists.set(bot.id,{...lastLists.get(bot.id),waiting:more});waiting=[...waiting,...more.filter(x=>!i.items.some(y=>y.number===x.number))]
-                for(const {chat} of more)if(sessionChat(chat))chatTitles.set(chat.id,{bot:bot.name,title:`${bot.name} · ${chat.title}`})
-              }
-            }
-            const asks=waiting.flatMap(x=>x.question&&sessionChat(x.chat)?[x.chat.id]:[])
-            return {context:{bot,candidates,linked,chatByTitle,reused,asks},warnings,limits}
+            return {context:{bot,candidates,linked,chatByTitle,reused},warnings,limits}
           }catch(e){partial=true;fail(e,`${bot.name}${t(' 不可达，暂不计入该 bot')}`,warnings);return {warnings,limits}}
         }
         // 三个一批同时读，再多容易把 Orca 压到超时。结果按 bot 顺序合并，警告不会因为谁先读完而换位。
@@ -391,7 +395,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const shown=live.filter(a=>free.includes(a)||isWaiting(a.state)&&!asking.has(a.orcaSessionId)&&!(a.paneKey&&asking.has(a.paneKey)))
         for(const a of shown)if(!listed.has(a.orcaSessionId))listed.set(a.orcaSessionId,now)
         // 会话已经关了的聊天也带上，当空闲给：派出去的活还在时，它的标题在面板上。
-        const asks=new Set(contexts.flatMap(c=>c.asks)),closed=[...asks].filter(id=>!shown.some(a=>a.orcaSessionId===id))
+        const closed=[...asks].filter(id=>!shown.some(a=>a.orcaSessionId===id))
         return [...shown.map(a=>({...session(a),...asks.has(a.orcaSessionId)&&{asks:true}})),...closed.map(id=>({...session({orcaSessionId:id,state:'idle'}),asks:true}))]
       }
       const session=(a:Agent):MainSession=>{

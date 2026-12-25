@@ -475,3 +475,14 @@ test('待答事项被挤到 100 条以外：总数对不上才多查一次待答
   o.items.b=[...o.items.b.slice(0,-1),{...ask,status:'in_progress',question:null}];o.calls.length=0
   assert.deepEqual(await asks(),[['忙','Bot b · 忙',false]]);assert.equal(count('item'),1)
 })
+test('派活列表第一次就没读到：已读到的事项和聊天归属留着，聊天照样带记号',async()=>{
+  const {o,load}=fake()
+  o.agents=[chat('忙')];o.works.b=[work('d1',{source:{title:'忙'}})]
+  o.items.b=[{number:1,title:'选一个',status:'needs_you',question:{text:'选哪个？'},chat:{id:'忙',title:'忙',kind:'chat'},links:[],updatedAt:T0}]
+  o.fail=args=>args[1]==='work'
+  const first=await load()
+  assert.deepEqual(first.sessions,[{id:'忙',title:'Bot b · 忙',paneKey:'p-忙',bot:'Bot b',asks:true}]);assert.deepEqual(first.rows,[])
+  assert.deepEqual(first.warnings,['Bot b 不可达，暂不计入该 bot'])
+  o.fail=()=>false
+  const next=await load();assert.deepEqual([next.rows.map(r=>r.id),next.sessions!.map(s=>s.asks),next.warnings],[['d1'],[true],[]])
+})
