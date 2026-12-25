@@ -311,6 +311,32 @@ test('数据文件不停地变时，两次 Orca 读取至少隔 recheckMs',async
     assert.ok(loads>=2&&loads<=4,`${loads}`)
   }finally{await worker.deactivate();await rm(dir,{recursive:true,force:true})}
 })
+test('整轮读到一半又来变化，读完再等满 recheckMs，期间的变化只合成一轮；手动刷新不等',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'board-gap-')),file=join(dir,'orchestration.db-wal');await writeFile(file,'a')
+  const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms)),starts:number[]=[],ends:number[]=[]
+  const main=createWorker({load:async(_o,_c,opt)=>{if(opt?.core){starts.push(Date.now());await wait(400);ends.push(Date.now())}return {rows:[],warnings:[],observedAt:0}},open:async()=>'terminal',openPanel:async()=>{}},{files:[file],watchMs:10,debounceMs:200,recheckMs:400,localMs:60000})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  let n=0;const change=()=>writeFile(file,'x'.repeat(++n+1)),until=async(ok:()=>boolean)=>{const end=Date.now()+3000;while(!ok()){assert.ok(Date.now()<end,'超时');await wait(5)}}
+  try{
+    await until(()=>ends.length===1);await wait(450)
+    // 变化来得早，读的时候计时就到了；来得晚，读完计时才到。
+    for(const [late,more] of [[20,5],[300,0]]){
+      const k=starts.length;await change();await until(()=>starts.length===k+1);await wait(late);await change()
+      await until(()=>ends.length===k+1);for(let i=0;i<more;i++){await wait(40);await change()}
+      await until(()=>ends.length===k+2);assert.ok(starts[k+1]-ends[k]>=390,`只隔了 ${starts[k+1]-ends[k]}ms`)
+      await wait(600);assert.equal(starts.length,k+2)
+    }
+    await change();await until(()=>starts.length===6);await wait(20);await change();await wait(80)
+    await worker.request('board.refresh');assert.equal(starts.length,7);assert.ok(starts[6]-ends[5]<200,`手动刷新等了 ${starts[6]-ends[5]}ms`)
+    await wait(600);assert.equal(starts.length,7)
+  }finally{await worker.deactivate();await rm(dir,{recursive:true,force:true})}
+})
+test('有 bot 主机不可达时，定时的本机那轮会变成整轮，也和别的整轮隔满 recheckMs',async()=>{
+  const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms)),starts:number[]=[],ends:number[]=[]
+  const main=createWorker({load:async(_o,_c,opt)=>{if(opt?.rebuild)return {rows:[],warnings:[],observedAt:0};const observedAt=Date.now();starts.push(observedAt);await wait(30);ends.push(Date.now());return {rows:[],warnings:[],observedAt}},open:async()=>'terminal',openPanel:async()=>{}},{files:[],recheckMs:300,localMs:50})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  try{await wait(1200);assert.ok(starts.length>=3,`${starts.length}`);for(let i=1;i<starts.length;i++)assert.ok(starts[i]-ends[i-1]>=290,`只隔了 ${starts[i]-ends[i-1]}ms`)}finally{await worker.deactivate()}
+})
 test('新建子代理文件唤醒本地刷新，普通追加不连续唤醒，停用释放监听',async()=>{
   if(process.platform!=='win32'&&process.platform!=='darwin')return
   const {mkdir,appendFile}=await import('node:fs/promises')

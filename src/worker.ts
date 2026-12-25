@@ -33,6 +33,11 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       stopped=false
       let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
       let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:{key:string;run:Promise<void>}|undefined,again:number|undefined,lastCoreAt=0
+      // 后台的整轮从上一轮读完（失败也算）起隔满 recheckMs；behind：正在读时又来了变化，读完再排。
+      let readAt=0,behind=false,recheck:ReturnType<typeof setTimeout>|undefined
+      const unplan=()=>{if(recheck){clearTimeout(recheck);timers.delete(recheck);recheck=undefined}}
+      const rested=()=>Date.now()>=readAt+recheckMs
+      const plan=(ms=0)=>{unplan();recheck=later(()=>{recheck=undefined;if(rested())void refresh(2);else plan()},Math.max(ms,readAt+recheckMs-Date.now()))}
       // 手动刷新要求下一次读取不用缓存（如 bot 列表），由真正开始读的那一轮取走。
       let fresh=false
       // 每台主机（及全部模式）各存一份快照，换过去先显示它；读完时已不在看这台的结果直接丢掉。
@@ -106,8 +111,13 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // level：2 完整读一轮，1 只重读本机会话，0 只拿已读到的重拼。
       const refresh=(level:0|1|2):Promise<void>=>{
         const at=viewKey(),epoch=revision
-        if(pending?.key===at){again=Math.max(level,again??0);return pending.run}
+        if(pending?.key===at){if(level===2&&!fresh)behind=true;else again=Math.max(level,again??0);return pending.run}
         again=undefined
+        // 有 bot 主机不可达时，1 也会整轮重读：刚读完的话只重拼。
+        if(level===1&&!rested())level=0
+        // 这一轮会读到之前的所有变化，排着的不用再跑。
+        if(level===2){behind=false;unplan()}
+        const began=Date.now();let full=level===2
         const wanted=()=>!stopped&&epoch===revision&&at===viewKey()
         const run:Promise<void>=(async()=>{
           await restored
@@ -124,6 +134,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
               snapshot={...snapshot,sessions:setSessions([...known.filter(s=>!s.host),...result.sessions?.filter(s=>s.host)??[]],0),...notes(result),updatedAt:Date.now()}
               await publish(snapshot.error);if(!stopped&&epoch===revision&&at===viewKey())await save()
             }})
+            if(level===1&&result.observedAt>=began)full=true
             // 跟随的主机解除了配对，读取时已改回本机。
             if(!stopped&&epoch===revision&&at!==viewKey())return void switchHost()
             if(stopped||epoch!==revision)return
@@ -134,9 +145,11 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             await publish();if(!stopped&&epoch===revision&&at===viewKey())await save()
           }catch(e){if(!stopped&&epoch===revision&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(e instanceof Error?e.message:String(e))}}
         })().finally(()=>{
+          if(full)readAt=Date.now()
           if(pending?.run!==run)return
           pending=undefined
           if(again!==undefined&&!stopped){const next=again as 0|1|2;again=undefined;void refresh(next)}
+          if(behind&&!stopped){behind=false;plan()}
         })
         pending={key:at,run}
         return run
@@ -171,14 +184,14 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       if(options.home||source.localRows)sessions=watchSessions(options.home??homedir(),paths=>void changed(paths))
       // 本机会话每 localMs 兜底；Orca CLI 在数据文件变化或兜底间隔到了才跑。
       const refocus=(now:boolean)=>void source.refocus?.(orca,now).then(moved=>moved&&!stopped?switchHost():undefined).catch(e=>orca.log('[crew] '+String(e)))
-      const tick=async()=>{sessions?.ensure();refocus(false);await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs?2:1);if(!stopped)later(()=>void tick(),localMs)}
-      let watching:boolean|undefined,lastSig='',debounce:ReturnType<typeof setTimeout>|undefined
+      const tick=async()=>{sessions?.ensure();refocus(false);await refresh(rested()&&(watching===false||Date.now()-lastCoreAt>=fallbackMs)?2:1);if(!stopped)later(()=>void tick(),localMs)}
+      let watching:boolean|undefined,lastSig=''
       const watch=async()=>{
         const sig=await fileSignature(files)
         if(stopped)return
         // 一个文件都 stat 不到就退回每轮都跑 CLI 的定时轮询。
         watching=sig.replace(/\|/g,'')!==''
-        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(2)},Math.max(debounceMs,lastCoreAt+recheckMs-Date.now()))}
+        if(watching&&lastSig&&sig!==lastSig)plan(debounceMs)
         lastSig=sig;later(()=>void watch(),watchMs)
       }
       // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。
@@ -233,7 +246,6 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         await restored
         if(await source.follow?.(orca,e.context?.workspaceId).catch(err=>{orca.log(`[crew] workspace.changed failed: ${err instanceof Error?err.message:String(err)}`);return false}))await switchHost()
       })
-      let sessionCheck:ReturnType<typeof setTimeout>|undefined
       orca.events.on('agent.status.changed',async e=>{
         const state=ownState(e.state,e.mainAgent?.state)
         const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)))
@@ -246,8 +258,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             snapshot={...snapshot,sessions:setSessions(known,0)}
             await publish(snapshot.error)
           }
-          // 离上次读 Orca 至少 recheckMs 才重读，worker 和普通终端的事件不会把 CLI 刷爆。
-          else if(state!=='done'&&!sessionCheck)sessionCheck=later(()=>{sessionCheck=undefined;void refresh(2)},Math.max(0,lastCoreAt+recheckMs-Date.now()))
+          else if(state!=='done')plan()
           return
         }
         const status=activeStatus(state,false,row.status==='waiting-coordinator'&&state==='done')
