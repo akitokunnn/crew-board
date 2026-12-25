@@ -92,7 +92,7 @@ export function parseInvocations(command:string,cwd?:string):Invocation[] {
     const brief=task==='-'?undefined:absolute(task,cwd)
     const folder=task==='-'?absolute(flag('--out-dir')??'.',cwd):undefined
     const base=brief?join(dirname(brief),basename(brief,extname(brief))):folder&&name?join(folder,name):undefined
-    result.push({executor,title:task==='-'?(name?titleOf(name):'dispatch（stdin）'):titleOf(task),model:flag('--model'),effort:flag('--effort'),mode:flag('--mode')??'full',fast:args.includes('--fast'),workdir,log:base?`${base}_${executor}.log`:undefined,brief})
+    result.push({executor,title:task==='-'?(name?titleOf(name):'dispatch (stdin)'):titleOf(task),model:flag('--model'),effort:flag('--effort'),mode:flag('--mode')??'full',fast:args.includes('--fast'),workdir,log:base?`${base}_${executor}.log`:undefined,brief})
   }
   return result
 }
@@ -106,7 +106,7 @@ export function applyResult(runs:Run[],output:string,at:number){
       const next=output.slice((m.index??0)+m[0].length).split(/\n\s*(?:codex|claude|gemini) exit=/)[0]
       const log=next.match(/(?:^|\n)log=([^\r\n]+)/)?.[1]?.trim()
       const workdir=m[0].match(/ workdir=(.+)$/)?.[1]?.trim()
-      if(log?.toLowerCase().endsWith(`_${executor}.log`)){r.log=absolute(log)??r.log;if(r.title==='dispatch（stdin）')r.title=titleOf(basename(log).replace(new RegExp(`_${executor}\\.log$`),'').replace(/_任务书$/,''))}
+      if(log?.toLowerCase().endsWith(`_${executor}.log`)){r.log=absolute(log)??r.log;if(r.title==='dispatch (stdin)')r.title=titleOf(basename(log).replace(new RegExp(`_${executor}\\.log$`),'').replace(/_任务书$/,''))}
       if(workdir)r.workdir=absolute(workdir)??r.workdir
     }
   }
