@@ -44,7 +44,9 @@
 orca plugin install akitokunnn/crew-board
 ```
 
-Orca first lists the access Crew asks for and prints the command that approves it. Then open **Crew** in the right sidebar. The panel follows Orca's language, English or Chinese.
+Turn plugins on in **Settings → Plugins** first, and run the command in a terminal inside Orca. Orca lists the access Crew asks for and prints the command that approves it. Then open **Crew** in the right sidebar. The panel follows Orca's language, English or Chinese.
+
+Crew is developed and tested on Windows. It has not been tried on Linux yet, and this version has not been tried on macOS. If something does not work there, please [report it](https://github.com/akitokunnn/crew-board/issues).
 
 ## Reading the board
 

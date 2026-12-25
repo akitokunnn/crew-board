@@ -44,7 +44,9 @@
 orca plugin install akitokunnn/crew-board
 ```
 
-Orca 会先列出 Crew 要的权限，并给出批准用的命令。装好后在右侧边栏打开 **Crew**。界面跟随 Orca 的语言，中文或英文。
+先在 **设置 → 插件** 里打开插件，再在 Orca 自己的终端里运行这条命令。Orca 会列出 Crew 要的权限，并给出批准用的命令。装好后在右侧边栏打开 **Crew**。界面跟随 Orca 的语言，中文或英文。
+
+Crew 在 Windows 上开发和测试。Linux 还没有实机试过，这一版也还没在 macOS 上试过。用着有问题请[反馈](https://github.com/akitokunnn/crew-board/issues)。
 
 ## 怎么看
 
