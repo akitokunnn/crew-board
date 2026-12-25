@@ -56,7 +56,7 @@ Crew is developed and tested on Windows. It has not been tried on Linux yet, and
 | 🟡 | **Waiting for you** | The agent asked something and needs your answer. |
 | ○ | **Idle** | Orca reports the turn has stopped while the task is still open. Idle and waiting agents are excluded from Working. |
 | ⚪ | **Waiting for AI** | The worker needs an answer or approval from its coordinator. |
-| 🔴 | **Stuck** | No activity for 15 minutes, or 3 hours for dispatched Claude Code and Gemini runs and long Codex commands. |
+| 🔴 | **Stuck** | Has an activity record but nothing new for 15 minutes, or 3 hours for dispatched Claude Code and Gemini runs and long Codex commands. With no record, Crew does not guess. |
 | ✓&nbsp;×&nbsp;■ | **Completed** | Finished, failed or stopped. Expand for Today or switch to This week for a daily breakdown. |
 
 Each bot has its own box, with its chats inside and the agents under the chat that dispatched them. Any group folds. The status bar keeps the count in view: `4 + 10 Working` means 4 main sessions running and 10 dispatched agents working.
