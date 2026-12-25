@@ -2,7 +2,7 @@ import { stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { DAY, STUCK_AFTER, type BoardRow, type War } from './protocol'
-import { claudeTokens,createUsageState,ingestUsage,enrichUsage,promptKey,type Parsed } from './usage'
+import { claudeTokens,createUsageState,ingestUsage,enrichUsage,packDispatch,promptKey,unpackDispatch,type Parsed } from './usage'
 import { createCatalog,readNewLines,type Cursor,type FileStat,type Provider } from './local-transcripts'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -265,10 +265,11 @@ export function rowFromRun(run:Run,log:LogState|undefined,now:number,workspaceId
 export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses=processCommandLines){
   const transcripts=new Map<string,Transcript>(),logs=new Map<string,{mtime:number;state:LogState}>(),catalog=createCatalog(home),codexTitles=createCodexTitles(home)
   // v7：新增子代理被打断的标记，旧游标已越过这些行，换键重读并清掉旧键。
+  // entries 改成按列存时没换键：旧数据能原样换算（unpackDispatch），换键反而要所有人把几 GB 会话从头重读一遍。
   const shardCount=8,keyOf=(i:number)=>`board.local.v7.${i}`,saved=new Map<number,string>(),logKey='board.local.logs.v2'
-  const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches]}})
+  const serial=(s:Transcript)=>({...s,calls:[...s.calls],custom:[...s.custom],executed:[...s.executed],usage:{...s.usage,dispatches:[...s.usage.dispatches].map(([id,d])=>[id,packDispatch(d)] as const)}})
   type Stored=ReturnType<typeof serial>
-  const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches)}})
+  const hydrate=(s:Stored):Transcript=>({...s,calls:new Map(s.calls),custom:new Map(s.custom),executed:new Map(s.executed),usage:{...s.usage,dispatches:new Map(s.usage.dispatches.map(([id,d])=>[id,unpackDispatch(d)]))}})
   let restored=false,savedLogs=''
   async function restore(store?:CacheStore){
     if(restored||!store)return;restored=true

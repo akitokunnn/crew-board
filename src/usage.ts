@@ -5,9 +5,9 @@ import { inputTitle,warOf } from './war'
 import { readNewLines,type Cursor,type Provider } from './local-transcripts'
 import { attachSubagents,type Titles } from './subagents'
 type Usage={tokens?:number;speed?:'fast'}
-type Entry={at:number;tokens:number;id?:string;fast?:boolean}
-/** war：这次派活的任务书带的 war 标记；declared：这次派活期间本会话自己宣布开的 war（它是领头）。 */
-type DispatchUsage={sessionId:string;baseline:number;entries:Entry[];war?:War;declared?:War}
+type Entry={at:number;tokens:number;id?:string}
+/** entries 只留会影响结果的记录（见 addEntry），fastAt 是最早一条 fast 记录的时间。war：这次派活的任务书带的 war 标记；declared：这次派活期间本会话自己宣布开的 war（它是领头）。 */
+type DispatchUsage={sessionId:string;baseline:number;entries:Entry[];fastAt?:number;war?:War;declared?:War}
 /** Codex 子代理的派生信息（来自其会话第一条 session_meta 的 thread_spawn）；from 之前是从父会话复制来的历史。 */
 export type Spawn={parent:string;root:string;depth:number;name:string;nickname?:string;role?:string;from:number}
 /** 子代理记录（child）另记：last 最后一条记录时间，context 最新一条回复的上下文总量（与 Claude Code/Orca 显示一致），pending 尚无结果的工具调用，interrupted 最后一条是被打断的标记；Codex 子代理另有 spawn、在跑的 turns 和 model。prompt 是首条用户消息的摘要，用于认出启动器起的会话。
@@ -30,6 +30,34 @@ function dispatchMarker(text:string){
   if(!text.includes('You are working inside Orca')||!text.includes('Your task ID is:'))return
   const sessionId=text.match(/Your Orca session ID is:\s*orca_session_id:([\w-]+)/)?.[1],id=text.match(/--dispatch-id (ctx_[a-z0-9]+)/)?.[1]
   if(sessionId&&id)return {sessionId,id}
+}
+// 结算时只数截止时间前的记录，而截止时间事后才知道，所以要留下每个时间点的数；对任何截止时间都不起作用的记录不留。
+// Claude 每个内容块各写一行、用量相同，同一消息已有更早且不更小的就不再记。消息 id 很长又压不动，只存 48 位摘要用来认重复。
+// Codex 记的是累计值，只看截止前最后一项：新的一项盖过时间不早于它的旧项，数没变就不用记。
+export function addEntry(d:DispatchUsage,{at,tokens,id,fast}:Entry&{fast?:boolean}){
+  if(fast)d.fastAt=Math.min(d.fastAt??at,at)
+  if(id!==undefined){
+    const key=createHash('sha256').update(id).digest('base64').slice(0,ID)
+    if(!d.entries.some(e=>e.id===key&&e.at<=at&&e.tokens>=tokens))d.entries.push({at,tokens,id:key})
+    return
+  }
+  while(d.entries.length&&d.entries.at(-1)!.at>=at)d.entries.pop()
+  if(d.entries.at(-1)?.tokens!==tokens)d.entries.push({at,tokens})
+}
+const ID=8
+type Packed=[at:number[],tokens:number[],ids:string]
+/** 存盘的样子：entries 按列存成 [时间差, tokens 差, 拼在一起的 id]，压缩后不到逐条存的一半。旧版逐条存的也认。 */
+export type StoredDispatch=Omit<DispatchUsage,'entries'>&{entries:Packed|(Entry&{fast?:boolean})[]|[]}
+const steps=(values:number[])=>values.map((v,i)=>i?v-values[i-1]:v)
+const sums=(values:number[])=>{let sum=0;return values.map(v=>sum+=v)}
+export const packDispatch=(d:DispatchUsage):StoredDispatch=>({...d,entries:d.entries.length?[steps(d.entries.map(e=>e.at)),steps(d.entries.map(e=>e.tokens)),d.entries.map(e=>e.id??'').join('')]:[]})
+export function unpackDispatch({entries,...rest}:StoredDispatch):DispatchUsage{
+  const d:DispatchUsage={...rest,entries:[]}
+  if(Array.isArray(entries[0])){
+    const [at,tokens,ids]=entries as Packed,total=sums(tokens)
+    d.entries=sums(at).map((at,i)=>({at,tokens:total[i],...ids&&{id:ids.slice(i*ID,(i+1)*ID)}}))
+  }else for(const e of entries as (Entry&{fast?:boolean})[])addEntry(d,e)
+  return d
 }
 export function claudeTokens(usage:any):number|undefined{
   if(!usage||typeof usage.input_tokens!=='number'||typeof usage.output_tokens!=='number')return
@@ -77,7 +105,7 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider,parse:()
   if(provider==='codex'){
     if(q?.type==='thread_settings_applied')result.fast=['fast','ultrafast'].includes(q.thread_settings?.service_tier)
     if(q?.type==='token_count'&&typeof q.info?.total_token_usage?.total_tokens==='number'){
-      result.total=q.info.total_token_usage.total_tokens;current?.entries.push({at,tokens:result.total,fast:result.fast})
+      result.total=q.info.total_token_usage.total_tokens;if(current)addEntry(current,{at,tokens:result.total,fast:result.fast})
     }
   }else{
     result.first=Math.min(result.first??at,at)
@@ -90,7 +118,7 @@ export function ingestUsage(result:Parsed,line:string,provider:Provider,parse:()
     if(tokens!==undefined&&j.message?.id){
       const e={at,tokens,id:j.message.id,fast:j.message.usage.speed==='fast'}
       if(result.child)result.context=tokens
-      else if(!j.isSidechain)current?.entries.push(e)
+      else if(!j.isSidechain&&current)addEntry(current,e)
     }
   }
 }
@@ -122,18 +150,18 @@ export async function parseTranscript(path:string,provider:Provider,old?:Parsed)
   const s=await stat(path),p=old&&s.size>=old.offset?old:createUsageState(/[/\\]subagents[/\\]/.test(path))
   await readNewLines(path,p,s,line=>ingestUsage(p,line,provider),provider);return p
 }
-export function summed(entries:Entry[],end=Infinity):Usage{
-  const messages=new Map<string,number>();let fast=false
-  for(const e of entries)if(e.at<=end&&e.id){messages.set(e.id,Math.max(messages.get(e.id)??0,e.tokens));fast||=!!e.fast}
-  return {tokens:messages.size?[...messages.values()].reduce((a,b)=>a+b,0):undefined,speed:fast?'fast':undefined}
+export function summed(entries:Entry[],end=Infinity):number|undefined{
+  const messages=new Map<string,number>()
+  for(const e of entries)if(e.at<=end&&e.id)messages.set(e.id,Math.max(messages.get(e.id)??0,e.tokens))
+  return messages.size?[...messages.values()].reduce((a,b)=>a+b,0):undefined
 }
 export function dispatchUsage(parsed:Parsed,row:BoardRow,provider:Provider):Usage{
   const d=parsed.dispatches.get(row.id);if(!d||d.sessionId!==row.sessionId)return {}
-  const end=row.completedAt??Infinity
-  if(provider==='claude')return summed(d.entries,end)
-  const entries=d.entries.filter(e=>e.at<=end);if(!entries.length)return {}
-  const total=entries.at(-1)!.tokens-d.baseline
-  return {tokens:total>=0?total:undefined,speed:entries.some(e=>e.fast)?'fast':undefined}
+  const end=row.completedAt??Infinity,speed=d.fastAt!==undefined&&d.fastAt<=end?'fast' as const:undefined
+  if(provider==='claude')return {tokens:summed(d.entries,end),speed}
+  const last=d.entries.filter(e=>e.at<=end).at(-1);if(!last)return {}
+  const total=last.tokens-d.baseline
+  return {tokens:total>=0?total:undefined,speed}
 }
 type LocalSession={path:string;provider:Provider;usage:Parsed}
 type Workspace={id:string;path?:string;name?:string}
