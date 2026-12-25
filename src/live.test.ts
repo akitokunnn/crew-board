@@ -1,7 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { cli } from './cli'
-import { createSource, type LoadOptions } from './data'
+import { createSource, type LoadOptions, type Source } from './data'
 import { fixture } from './fixtures'
 import { createWorker } from './worker'
 
@@ -164,11 +164,13 @@ test('续派顶掉旧派活时，旧的按真实结束时间进已完成；一�
   const ids=async()=>(await load()).rows.map(r=>[r.id,r.status,r.outcome])
   assert.deepEqual(await ids(),[['d2','working',undefined]]);await tick()
   o.fail=()=>false;await ids();await tick()
-  const done=new Date(T0-30000).toISOString();o.show=async()=>({dispatch:{status:'failed',completedAt:done}})
+  const done=new Date(T0-30000).toISOString();o.show=async id=>({dispatch:id==='x1'?{status:'dispatched',completedAt:null}:{status:'failed',completedAt:done}})
   assert.deepEqual(await ids(),[['d2','working',undefined]],'24 小时前结束的不列')
   o.works.b=[work('d3',{startedAt:T0})];await ids();await tick()
   assert.deepEqual(await ids(),[['d3','working',undefined],['d2','done','failed']])
   assert.equal((await load()).rows[1].completedAt,T0-30000)
+  for(let i=0;i<6;i++){await load();await tick()}
+  assert.equal(o.calls.filter(a=>a[1]==='worker-show'&&a.includes('x1')).length,6,'在跑时读过一次，不见后只问五轮')
 })
 test('不是 bot 派的 worker 按在跑的会话列出并计数：没有 bot 时马上列，有 bot 时下一轮列，有 bot 没读到时不列',async()=>{
   const {o,load}=fake();o.bots=[]
@@ -318,4 +320,21 @@ test('会话列表里没有这个 worker 时，按 worker-list 写的本轮状�
   const {o,load}=fake();o.works.b=['done','working','waiting'].map(id=>work(id))
   o.workers=['done','working','waiting'].map(id=>active(id,`s-${id}`,{projection:{stage:{activity:id}}}))
   assert.deepEqual((await load()).rows.map(r=>[r.id,r.status]),[['done','idle'],['working','working'],['waiting','waiting-person']])
+})
+test('续派顶掉的旧派活补到结束时间就当场进历史；还没补到就重启，重启后接着补',async()=>{
+  const t=Date.now(),{o,source}=fake(()=>t),stored:Record<string,unknown>={}
+  const mount=async(s:Source)=>{
+    const main=createWorker({...s,localRows:undefined},{files:[],localMs:3600000,recheckMs:60000}),host=mockHost({results:{'statusBar.update':{ok:true},'workspace.list':{workspaces:[]}} as never,storage:{...stored} as never})
+    const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host}),history=()=>((host.data().storage['board.history.v1']??[]) as {id:string}[]).map(r=>r.id)
+    return {refresh:async()=>{await w.request('board.refresh');for(let i=0;i<4;i++){await tick();await new Promise(r=>setTimeout(r,5))}},history,close:async()=>{Object.assign(stored,host.data().storage);await w.deactivate()}}
+  }
+  const ended=(id:string)=>({dispatch:{status:'completed',completedAt:new Date(id==='d2'?t-1000:t-2000).toISOString()}})
+  o.works.b=[work('d1',{startedAt:t-9000})];o.agents=[chat('s')];o.workers=[active('d1','s')]
+  const a=await mount(source);await a.refresh()
+  o.works.b=[work('d2',{startedAt:t-1500})];o.workers=[active('d2','s')];o.show=async id=>id==='d1'?ended(id):{}
+  await a.refresh();assert.deepEqual(a.history(),['d1'],'不用再读一轮')
+  o.works.b=[work('d3',{startedAt:t-500})];o.workers=[active('d3','s')];o.fail=args=>args.includes('d2')
+  await a.refresh();assert.deepEqual(a.history(),['d1']);await a.close()
+  const next=fake(()=>t);Object.assign(next.o,{works:o.works,agents:o.agents,workers:o.workers,show:async(id:string)=>id==='d2'?ended(id):{}})
+  const b=await mount(next.source);await b.refresh();assert.deepEqual(b.history(),['d2','d1']);await b.close()
 })

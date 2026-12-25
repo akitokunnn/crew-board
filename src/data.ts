@@ -15,6 +15,8 @@ export type Bot = { id: string; name: string; server?: { name: string; on: strin
 type BotList = { bots: Bot[]; unreachable?: { name?: string }[] }
 /** linked：bot work list 漏了、从事项里补的。 */
 export type Work = { linked?: boolean; idle?: boolean; id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
+/** 从列表里消失、还没记下结束时间的派活：哪个 bot 的、什么时候开始找的、问过几次还没结束。 */
+type Left = { bot: string; work: Work; at: number; asked?: number }
 /** 带 latest 时，其余字段写的都是最新那条派活。 */
 export type ItemLink = { kind: string; ref: string; latest?: string | null; title?: string; agent?: string | null; host?: string | null; startedAt?: number; settledAt?: number | null; state?: string; report?: Report | null; reason?: string | null; pr?: string | null }
 export type Item = { uid?:string; number: number; title: string; status?:string; chat?: { id: string; title: string; kind?: string }; links: ItemLink[]; question?: string | { text?:string; body?:string; decisions?:{question:string}[] } | null; updatedAt?: number }
@@ -120,7 +122,7 @@ export function resolvePluginKey(plugins:{pluginKey:string;status?:string;panels
 }
 export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalReader|null=createDispatchReader(),coreKey=CORE_KEY): Source {
   type CachedDetail={value?:Detail;at:number;settled:boolean}
-  type CoreCache={botCache?:BotList;botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][]}
+  type CoreCache={botCache?:BotList;botAt:number;details:[string,CachedDetail][];completion:[string,number][];previouslyActive:string[];pluginKey?:string;reports?:[string,string|null][];wars?:[string,War|null][];open?:[string,Left][];replaced?:[string,Left][]}
   let botCache:CoreCache['botCache'],botAt=0,pluginKey:string|undefined,restoring:Promise<void>|undefined,keyPending:Promise<string>|undefined
   const details=new Map<string,CachedDetail>(),completion=new Map<string,number>(),previouslyActive=new Set<string>()
   // dispatchId → worker_done 带的 reportPath；null 表示确认没有，不再查。
@@ -138,9 +140,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   // 每个 bot 上次读到的派活和事项，这一轮没读到时先用着。配对主机只用事项的：派活决定谁在干，要整份读到。
   type Lists={works?:Work[];items?:{items:Item[];nextCursor?:string}}
   const lastLists=new Map<string,Lists>()
-  // 上一轮没结束的派活。续派后 bot work list 只留新的一条，旧的移到 replaced，补到结束时间再列进已完成。
-  let open=new Map<string,{bot:string;work:Work}>()
-  const replaced=new Map<string,{bot:string;work:Work}>()
+  // 上一轮没结束的派活。续派后 bot work list 只留新的一条，旧的移到 replaced，补到结束时间再列进已完成。都存盘，重启后接着追。
+  let open=new Map<string,Left>()
+  const replaced=new Map<string,Left>()
   // 上一轮在用、却没有派活行的 worker。
   let strays=new Set<string>()
   // 安静太久的会话最近一次读到的记录；updatedAt 没变就还有效。
@@ -167,6 +169,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     for(const id of c.previouslyActive)previouslyActive.add(id)
     for(const [id,path] of c.reports??[])reports.set(id,path)
     for(const [id,war] of c.wars??[])wars.set(id,war)
+    for(const [id,x] of c.open??[])open.set(id,x)
+    for(const [id,x] of c.replaced??[])replaced.set(id,x)
   })()
   const findKey=()=>pluginKey?Promise.resolve(pluginKey):keyPending??=(async()=>{
     try{return pluginKey=resolvePluginKey((await readCli<{plugins:{pluginKey:string;status?:string;panels?:{id:string}[]}[]}>('plugin','list')).plugins)}finally{keyPending=undefined}
@@ -178,7 +182,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   }
   let lastCoreSaved=''
   async function persistCore(orca:OrcaWorkerApi){
-    const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports],wars:[...wars]}
+    const value:CoreCache={botCache,botAt,details:[...details],completion:[...completion],previouslyActive:[...previouslyActive],pluginKey,reports:[...reports],wars:[...wars],open:[...open],replaced:[...replaced]}
     const sig=JSON.stringify(value);if(sig!==lastCoreSaved&&await packedSet(orca.storage,coreKey,sig))lastCoreSaved=sig
   }
   // 只在有新结算的 dispatch 时读一次收件箱（只读，不改已读状态），取 worker_done 的 reportPath。
@@ -315,12 +319,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       if(listing.truncated)warnings.push(t('agent 太多，可能漏掉在等你或卡住的'))
       const findWorkspace=workspaceIndex(workspaces),agentBySession=new Map(agents.map(a=>[a.orcaSessionId,a]))
       // 每条派活只有一份，显示、去重和补详情都从这里出。补到详情后会变，每次现算。
+      const left=({bot,work:w}:Task):Left=>({bot:bot.id,at:now,work:{id:w.id,dispatchId:w.dispatchId,title:w.title,agent:w.agent,state:w.state,startedAt:w.startedAt,workspace:w.workspace,source:w.source}})
       const roster=():Task[]=>{
         const {tasks,superseded}=mergeTasks(contexts,id=>byDispatch.has(id),id=>details.get(id)?.value?.dispatch?.followUpOf),ids=new Set(tasks.map(x=>x.work.dispatchId))
-        for(const x of superseded)replaced.set(x.work.dispatchId,{bot:x.bot.id,work:x.work})
+        for(const x of superseded)if(!replaced.has(x.work.dispatchId))replaced.set(x.work.dispatchId,left(x))
         for(const [id,x] of replaced){
           const d=details.get(id)?.value?.dispatch,at=date(d?.completedAt),context=contexts.find(c=>c.bot.id===x.bot);seen.add(id)
-          if(ids.has(id)||at&&now-at>=DAY)replaced.delete(id)
+          if(ids.has(id)||now-(at??x.at)>=DAY)replaced.delete(id)
           else if(at&&context)tasks.push({bot:context.bot,chatByTitle:context.chatByTitle,work:{...x.work,idle:undefined,state:isSettled(d?.status)?d!.status!:'completed'},item:[...context.linked.values()].find(l=>l.link.ref===id||l.link.latest===id)?.item})
         }
         return tasks
@@ -409,7 +414,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const tasks=roster(),found=new Set(tasks.map(x=>x.work.dispatchId))
       // 续派后 bot work list 只留新的一条，旧的就这样不见了。没读到新列表的 bot 不算。
       const fresh=new Set(contexts.filter(c=>!c.reused).map(c=>c.bot.id))
-      for(const [id,x] of open)if(!found.has(id)&&fresh.has(x.bot))replaced.set(id,x)
+      for(const [id,x] of open)if(!found.has(id)&&fresh.has(x.bot)&&!replaced.has(id))replaced.set(id,{...x,at:now})
       if(local)for(const {work:w} of tasks){
         const {sessionId,agent,workspace}=current(w)
         if(!workspace||sessionId||isSettled(w.state)||!agent)continue
@@ -448,10 +453,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           await Promise.all([(!d||(!d.value&&now-d.at>=CACHE)||(settled&&!d.settled))&&lookup(id,settled,true),!settled&&warOfDispatch(id)])
           await inheritedLaunch(details.get(id)?.value,x=>lookup(x,true))
         }
-        for(const id of replaced.keys())if(!stale()&&!details.get(id)?.settled){
+        for(const [id,x] of replaced)if(!stale()&&!date(details.get(id)?.value?.dispatch?.completedAt)){
           const old=details.get(id),value=await lookup(id,true,true)
-          // 没读到的下次再读；其实没结束的不算。
-          if(value===old?.value){if(old)details.set(id,old);else details.delete(id)}else if(!date(value?.dispatch?.completedAt))replaced.delete(id)
+          // 没读到的下一轮再读。读到了还没写结束的，可能只是记得晚，多问几轮，一直没结束就不算。
+          if(value===old?.value){if(old)details.set(id,old);else details.delete(id)}
+          else if(!date(value?.dispatch?.completedAt)&&(x.asked=(x.asked??0)+1)>=5)replaced.delete(id)
         }
         if(local&&!stale())await findReports(roster().filter(x=>isSettled(x.work.state)).map(({work:w,link})=>({id:w.dispatchId,at:link?.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)})))
         // 读到详情后才分得清的主会话，这时再问一次标题。
@@ -465,7 +471,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       if(!local)await start(fill)
       const result=await read()
       const bots=await botsPromise
-      open=new Map([...[...open].filter(([id,x])=>!fresh.has(x.bot)&&!replaced.has(id)&&bots.some(b=>b.id===x.bot)),...tasks.filter(x=>!isSettled(x.work.state)).map(x=>[x.work.dispatchId,{bot:x.bot.id,work:x.work}] as const)])
+      open=new Map([...[...open].filter(([id,x])=>!fresh.has(x.bot)&&!replaced.has(id)&&bots.some(b=>b.id===x.bot)),...tasks.filter(x=>!isSettled(x.work.state)).map(x=>[x.work.dispatchId,left(x)] as const)])
       strays=new Set((active?await active:[]).filter(w=>!found.has(w.dispatchId)).map(w=>w.dispatchId))
       for(const seenBefore of [histories,listed])for(const id of seenBefore.keys())if(!agentBySession.has(id))seenBefore.delete(id)
       // 有 bot 没读到时不清理：它的派活只是这一轮没看见。
