@@ -232,7 +232,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{
-        type Context=BotWorks&{reused:boolean}
+        type Context=BotWorks&{reused:boolean;asks:string[]}
         const readBot=async(bot:Bot):Promise<{context?:Context;warnings:string[];limits:string[]}>=>{
           const warnings:string[]=[],limits:string[]=[]
           let reused=false
@@ -278,7 +278,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
                 previouslyActive.add(id);completion.delete(id)
               }
             }
-            return {context:{bot,candidates,linked,chatByTitle,reused},warnings,limits}
+            const asks=i.items.flatMap(x=>x.status==='needs_you'&&x.question&&sessionChat(x.chat)?[x.chat.id]:[])
+            return {context:{bot,candidates,linked,chatByTitle,reused,asks},warnings,limits}
           }catch(e){partial=true;fail(e,`${bot.name}${t(' 不可达，暂不计入该 bot')}`,warnings);return {warnings,limits}}
         }
         // 三个一批同时读，再多容易把 Orca 压到超时。结果按 bot 顺序合并，警告不会因为谁先读完而换位。
@@ -380,7 +381,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const asking=new Set(rows.filter(r=>r.status==='waiting-person').flatMap(r=>[r.sessionId,r.paneKey]))
         const shown=live.filter(a=>free.includes(a)||isWaiting(a.state)&&!asking.has(a.orcaSessionId)&&!(a.paneKey&&asking.has(a.paneKey)))
         for(const a of shown)if(!listed.has(a.orcaSessionId))listed.set(a.orcaSessionId,now)
-        return shown.map(session)
+        // 会话已经关了的聊天也带上，当空闲给：派出去的活还在时，它的标题在面板上。
+        const asks=new Set(contexts.flatMap(c=>c.asks)),closed=[...asks].filter(id=>!shown.some(a=>a.orcaSessionId===id))
+        return [...shown.map(a=>({...session(a),...asks.has(a.orcaSessionId)&&{asks:true}})),...closed.map(id=>({...session({orcaSessionId:id,state:'idle'}),asks:true}))]
       }
       const session=(a:Agent):MainSession=>{
         const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')

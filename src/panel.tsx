@@ -164,7 +164,8 @@ function WarRoom({group}:{group:WarGroup}){
   </Box>
 }
 /** 一个 War Room，或一个主会话（bot 聊天、自己开的会话）。lead：war 的领头主会话（没有领头会话行时写在框里）。 */
-type SessionHeader={title:string;running:boolean;status?:MainSession['status']}
+type SessionHeader={title:string;running:boolean;status?:MainSession['status'];asks?:boolean}
+const asksYou=(s?:{status?:MainSession['status'];asks?:boolean})=>s?.status==='waiting-person'||!!s?.asks
 export type Group=SessionHeader&{key:string;rows:BoardRow[];war?:War;lead?:SessionHeader}
 /** 第二级：一个 bot 和它的聊天。没有 title 的一份装自己开的会话和认不出 bot 的活，排在这台机器最后；loose 是找不到主会话的派活。 */
 export type Lane={main:number;key:string;title?:string;groups:Group[];loose:BoardRow[]}
@@ -175,7 +176,7 @@ export type Machine={key:string;title?:string;lanes:Lane[]}
 // showStandalone 时没派活的在跑主会话也占一组，按名字排在最后。
 export function machines(active:BoardRow[],sessions:MainSession[],showStandalone:boolean,host?:HostView):Machine[]{
   const all=host?.mode==='all'&&Object.keys(host.names??{}).length>0,key=(h:string|undefined,id:string)=>`${h??''}|${id}`,live=new Map(sessions.map(s=>[key(s.host,s.id),s]))
-  const header=(title:string,bot?:string,session?:MainSession)=>({title:short(session?.title??(title||tr('未命名会话')),bot),running:!!session&&mainWorking(session),...session?.status?{status:session.status}:{}})
+  const header=(title:string,bot?:string,session?:MainSession)=>({title:short(session?.title??(title||tr('未命名会话')),bot),running:!!session&&mainWorking(session),...session?.status?{status:session.status}:{},...session?.asks?{asks:true}:{}})
   const list=new Map<string,Machine>(),lanes=new Map<string,Lane>(),groups=new Map<string,Group>(),leads=new Set<string>()
   const machineOf=(h?:string)=>{const k=all?h??'':'';let m=list.get(k);if(!m)list.set(k,m={key:k,title:all?(k?host?.names?.[k]??k:host?.local):undefined,lanes:[]});return m}
   const laneOf=(h?:string,bot?:string)=>{const k=`bot:${h??''}|${bot??''}`;let l=lanes.get(k);if(!l){lanes.set(k,l={main:0,key:k,title:bot,groups:[],loose:[]});machineOf(h).lanes.push(l)}return l}
@@ -195,7 +196,7 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
     }else m.loose.push(row)
   }
   // 领头自己有一行时不重复写；它在等你时要留着，那一行不判状态。
-  for(const g of groups.values())if(g.war&&g.rows[0]?.lead&&g.lead?.status!=='waiting-person')delete g.lead
+  for(const g of groups.values())if(g.war&&g.rows[0]?.lead&&!asksYou(g.lead))delete g.lead
   for(const [k,s] of [...live].sort((a,b)=>a[1].title.localeCompare(b[1].title))){
     if(!groups.has(k)&&!leads.has(k)){
       if(!showStandalone||s.status==='idle')continue
@@ -230,7 +231,7 @@ const hiddenRows=(n:number)=>amount('{} 条',n)
 const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?amount('{} 个聊天',n):hiddenRows(lanes.flatMap(laneRows).length)}
 // 和 counts 同一口径：派出去的活和子代理。离线机器上「上次看到」的不算。
 const asking=(rows:BoardRow[])=>rows.flatMap(r=>[...(r.group?[]:[r]),...(r.subagents??[])]).filter(r=>r.status==='waiting-person').length
-const chatAsking=(group:Group)=>group.status==='waiting-person'||group.lead?.status==='waiting-person'
+const chatAsking=(group:Group)=>asksYou(group)||asksYou(group.lead)
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
@@ -333,7 +334,7 @@ export default function Panel(){
   const rows=data.rows.filter(matches)
   const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id))
   const active=rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),list=machines(active,data.sessions??[],filter==='*',data.host)
-  const waiting=asking(active)+(data.sessions??[]).filter(s=>s.status==='waiting-person'&&(filter==='*'||active.some(r=>r.owner===s.id&&r.host===s.host))).length,{stuck}=counts(active)
+  const waiting=asking(active)+(data.sessions??[]).filter(s=>asksYou(s)&&(filter==='*'&&s.status!=='idle'||active.some(r=>r.owner===s.id&&r.host===s.host))).length,{stuck}=counts(active)
   const blank=!list.length&&!data.rows.length
   const loading=read(slowRead),manual=read(refreshing)
   const status=manual?tr('更新中'):data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')

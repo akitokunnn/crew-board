@@ -32,7 +32,7 @@ export type BoardRow = {
   bot?: string;
 }
 /** 主会话（仅派活还在时保留空闲的主会话）：bot 的聊天（Home、主题聊天）和主人直接开的 agent 会话，不含派出去的 worker。 */
-export type MainSession = { status?: 'working'|'idle'|'waiting-person'|'last-seen'; id: string; title: string; paneKey?: string; host?: string; /** 这个聊天属于哪个 bot；自己直接开的会话没有。 */ bot?: string }
+export type MainSession = { status?: 'working'|'idle'|'waiting-person'|'last-seen'; id: string; title: string; paneKey?: string; host?: string; /** 这个聊天属于哪个 bot；自己直接开的会话没有。 */ bot?: string; /** 有事项停在「等你定」，问题还没答；和 status 无关，它可能正在干别的。 */ asks?: boolean }
 /** follow：只看当前工作区所在主机；all：本机加所有配对主机。 */
 export type HostMode = 'follow' | 'all'
 /** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */
@@ -79,7 +79,7 @@ export function lastSeen(row: BoardRow): BoardRow {
   const subagents = row.subagents?.map(s => s.status === 'done' ? s : { ...s, status: 'last-seen' as const })
   return { ...row, ...subagents && { subagents }, ...row.status !== 'done' && row.status !== 'last-seen' && { status: 'last-seen' as const, seen: row.status } }
 }
-export const lastSeenSession = (s: MainSession): MainSession => s.status === 'idle' ? s : { ...s, status: 'last-seen' }
+export const lastSeenSession = ({ asks: _, ...s }: MainSession): MainSession => s.status === 'idle' ? s : { ...s, status: 'last-seen' }
 // 撤下太久没读到的未结束行；已结束的行留着，同一个 war 的记下还有谁没见到结束。
 export function withdraw(rows: BoardRow[], old: (row: BoardRow) => boolean): BoardRow[] {
   const gone = new Set(rows.filter(r => r.status === 'last-seen' && old(r))), wars = new Map<string, string[]>()

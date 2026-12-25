@@ -3,7 +3,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { cli } from './cli'
 import { createSource, type LoadOptions, type Source } from './data'
 import { fixture } from './fixtures'
-import { visibleRows } from './protocol'
+import { lastSeenSession, visibleRows } from './protocol'
 import { createWorker } from './worker'
 
 const T0=1_800_000_000_000
@@ -447,4 +447,15 @@ test('认不出会话的终端 worker 已停、没列出来或在等你时，不
   assert.deepEqual(await seen('done',true,'in_progress'),[['idle'],['mine']])
   assert.deepEqual(await seen('waiting',false,'in_progress'),[['waiting-person'],['mine']])
   assert.deepEqual(await seen('working',false,'in_progress'),[['working'],[]])
+})
+test('事项停在等你定、问题没答：它的聊天带上记号，答了或关了就没有；不多发命令，离线后不留',async()=>{
+  const {o,load}=fake(),item=(number:number,id:string,more={})=>({number,title:`事 ${number}`,status:'needs_you',question:{text:'选哪个？'},chat:{id,title:id,kind:'chat'},links:[],updatedAt:T0,...more})
+  o.agents=[chat('忙'),chat('闲','done'),chat('没问','done')];o.works.b=[work('d1',{source:{title:'关了'}})]
+  o.items.b=[item(1,'忙'),item(2,'闲'),item(3,'没问',{question:null}),item(4,'关了')]
+  const asks=async()=>{const {sessions}=await load();return sessions!.map(s=>[s.id,s.status,!!s.asks])}
+  assert.deepEqual(await asks(),[['忙',undefined,true],['闲','idle',true],['没问','idle',false],['关了','idle',true]])
+  assert.equal(o.calls.filter(a=>a[1]==='item').length,1)
+  assert.ok((await load()).sessions!.map(lastSeenSession).every(s=>!s.asks))
+  o.items.b=[item(1,'忙',{status:'in_progress',question:null}),item(2,'闲',{status:'done',question:null}),item(4,'关了',{status:'canceled',question:null})]
+  assert.deepEqual(await asks(),[['忙',undefined,false],['闲','idle',false],['没问','idle',false]])
 })

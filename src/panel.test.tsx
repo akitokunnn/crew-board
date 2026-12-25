@@ -249,6 +249,22 @@ test('有人等你、有人卡住写在「进行中」右边；聊天和 War Roo
     assert.deepEqual(view.errors,[])
   }finally{await view.unmount()}
 })
+test('聊天有事项等你定：在干照算，旁边另标等你回复；没派活的空闲聊天不为它列出来',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],row=(id:string,owner:string,extra:object={})=>({...base,id,title:`活 ${id}`,bot:'Pico',owner,chat:`Pico · ${owner}`,...extra})
+  const session=(id:string,extra:object={})=>({id,title:`Pico · ${id}`,bot:'Pico',asks:true,...extra}),war={id:'w',name:'第一批'}
+  const data={updatedAt:now,rows:[row('a','迁移'),row('b','清理'),row('c','主轴',{war})],sessions:[session('迁移'),session('清理',{status:'idle' as const}),session('主轴'),session('闲着',{status:'idle' as const})]}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale:'zh-CN'})
+  const top=()=>view.findAll({type:'Badge'}).find(b=>/^\d+ 等你回复$/.test(b.text))?.text
+  try{
+    assert.equal(top(),'3 等你回复')
+    assert.ok(groupBox(view,'迁移','等你回复','1 + 1 在干'));assert.ok(groupBox(view,'清理','等你回复','1 在干'));assert.ok(groupBox(view,'War Room','等你回复'))
+    assert.equal(groupBox(view,'闲着'),null)
+    await view.press(groupBox(view,'Pico')!);assert.ok(groupBox(view,'Pico','▸','等你回复'))
+    await view.post('board.changed',{...data,updatedAt:now+1,sessions:data.sessions.map(({asks:_,...s})=>s)})
+    assert.equal(top(),undefined);assert.ok(!groupBox(view,'Pico')!.text.includes('等你回复'))
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
 test('英文只有一个时用单数',async()=>{
   const now=Date.now(),row={...fixture.rows[2],owner:'topic',bot:'Pico',chat:'Pico · Topic'}
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row],sessions:[]})}}),locale:'en-US'})
