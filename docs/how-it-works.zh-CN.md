@@ -120,7 +120,7 @@ Crew 以 `trusted-worker` 运行，因为它要读沙箱面板读不到的本机
 | `~/.claude/projects`、`~/.codex/sessions` | 识别最近 24 小时的外派和子代理，统计 tokens。按文件位置增量读取 |
 | `~/.codex/session_index.jsonl` | Codex 聊天标题。这里没有标题的，用首条消息的第一个标题行作短标题，没有就取第一行 |
 | `~/.claude/sessions` | 没了动静的子代理，它背后的 Claude Code 进程还在不在 |
-| 外派的任务书和日志文件 | War Room 标记、进度、结果、tokens。要认出启动器起的是哪个会话，就拿任务书的摘要和会话首条消息比对 |
+| 外派的任务书、日志和错误日志；最终回复文件（`_last.md`）只看在不在和写入时间 | War Room 标记、进度、结果、tokens。要认出启动器起的是哪个会话，就拿任务书的摘要和会话首条消息比对 |
 | Orca 的 `orchestration`、`bot-work`、`bot-items` 数据库文件 | 只看修改时间和大小（`stat`），用来判断该不该刷新 |
 
 ### Orca 权限

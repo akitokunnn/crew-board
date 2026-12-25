@@ -120,7 +120,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | `~/.claude/projects`, `~/.codex/sessions` | Recognise dispatched runs and subagents from the last 24 hours and count tokens. Read incrementally by file offset |
 | `~/.codex/session_index.jsonl` | Codex chat titles. A chat with no title there gets a short one from its first message: the first heading, or the first line |
 | `~/.claude/sessions` | Whether the Claude Code process behind a quiet subagent is still alive |
-| Brief and log files of dispatched runs | War Room line, progress, result and tokens. To tell which session a launcher started, Crew compares a digest of the brief with the session's first message |
+| Brief, log and error log files of dispatched runs; for the final reply file (`_last.md`), only whether it exists and when it was written | War Room line, progress, result and tokens. To tell which session a launcher started, Crew compares a digest of the brief with the session's first message |
 | Orca's `orchestration`, `bot-work` and `bot-items` database files | Change time and size only (`stat`), to know when to refresh |
 
 ### Orca permissions
