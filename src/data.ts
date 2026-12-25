@@ -4,13 +4,14 @@ import { cli, isNoReply, isUnreachable } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Behind, BoardRow, MainSession, Report, War } from './protocol'
 import { warOf } from './war'
+import { mergeTasks, type BotWorks, type Task } from './roster'
 import { DAY, STUCK_AFTER, activeStatus, isSettled, isWaiting, running } from './protocol'
 import { createDispatchReader } from './dispatch'
 import { existsSync } from 'node:fs'
 import { relative, isAbsolute } from 'node:path'
 import { CORE_KEY,packedGet,packedSet,type CacheStore } from './cache'
 
-type Bot = { id: string; name: string; server?: { name: string; on: string } }
+export type Bot = { id: string; name: string; server?: { name: string; on: string } }
 type BotList = { bots: Bot[]; unreachable?: { name?: string }[] }
 /** linked：bot work list 漏了、从事项里补的。 */
 export type Work = { linked?: boolean; idle?: boolean; id: string; title: string; agent: string; state: string; dispatchId: string; workspace?: string; server?: string | null; pr?: string | null; startedAt: number; progressNote?: string; progressUpdatedAt?: number; source?: { title?: string; source?: string } }
@@ -217,13 +218,14 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })()
       // 缓存 bot 列表已在内存时，三个常规 CLI 查询并行，不再串成 agent -> work/item 两轮。
       const contextPromise=(async()=>{
-        type Context={bot:Bot;candidates:Work[];linked:Map<string,{item:Item;link:ItemLink}>;chatByTitle:Map<string,string|null>}
+        type Context=BotWorks&{reused:boolean}
         const readBot=async(bot:Bot):Promise<{context?:Context;warnings:string[];limits:string[]}>=>{
           const warnings:string[]=[],limits:string[]=[]
+          let reused=false
           try{
             const last=lastLists.get(bot.id)??{},reuse=(e:unknown)=>{const text=`${bot.name}${t(' 的列表暂不可读，沿用上次的')}`;if(!warnings.includes(text))fail(e,text,warnings)}
             const [w,i]=await Promise.all([
-              readCli<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!local||!last.works)throw e;partial=true;reuse(e);return {items:last.works}}),
+              readCli<{items:Work[]}>('bot','work','list','--bot',bot.id).catch(e=>{if(!local||!last.works)throw e;partial=reused=true;reuse(e);return {items:last.works}}),
               readCli<NonNullable<Lists['items']>>('bot','item','list','--bot',bot.id,'--all','--limit',String(LIMIT)).catch(e=>{if(last.items)reuse(e);else fail(e,`${bot.name}${t(' 报告关联暂不可读')}`,warnings);return last.items})
             ]).then(([w,i])=>{lastLists.set(bot.id,{works:w.items,items:i});return [w,i??{items:[],nextCursor:undefined}] as const})
             // 只有真的截掉了 24 小时内的记录才提示，旧历史超过上限不算。
@@ -243,12 +245,6 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
               if(existing.has(id)||l.host||!l.title||!l.startedAt||!(l.state==='working'||isSettled(l.state)&&l.settledAt&&now-l.settledAt<DAY))continue
               existing.add(id);works.push({linked:true,id,dispatchId:id,title:l.title,agent:l.agent??'',state:l.state!,startedAt:l.startedAt,source:{title:item.chat?.title}})
             }
-            for(const [id,x] of open)if(x.bot===bot.id&&!existing.has(id))replaced.set(id,x)
-            for(const [id,x] of replaced)if(x.bot===bot.id){
-              const d=details.get(id)?.value?.dispatch,at=date(d?.completedAt);seen.add(id)
-              if(existing.has(id)||at&&now-at>=DAY)replaced.delete(id)
-              else if(at)works.push({...x.work,idle:undefined,state:isSettled(d?.status)?d!.status!:'completed'})
-            }
             works.sort((a,b)=>b.startedAt-a.startedAt)
             const doneAt=(x:Work)=>linked.get(x.dispatchId)?.link.settledAt??date(details.get(x.dispatchId)?.value?.dispatch?.completedAt)??completion.get(x.dispatchId)
             // 超过 24 小时的不显示，但详情要留着：靠它的结束时间才知道不用再读，删了下一轮又会逐条重读。
@@ -266,11 +262,11 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
               if(isSettled(work.state)){
                 if(previouslyActive.delete(id))completion.set(id,now)
               }else{
-                if(details.get(id)?.settled){details.delete(id);reports.delete(id)}
+                if(!reused&&!work.linked&&details.get(id)?.settled){details.delete(id);reports.delete(id)}
                 previouslyActive.add(id);completion.delete(id)
               }
             }
-            return {context:{bot,candidates,linked,chatByTitle},warnings,limits}
+            return {context:{bot,candidates,linked,chatByTitle,reused},warnings,limits}
           }catch(e){partial=true;fail(e,`${bot.name}${t(' 不可达，暂不计入该 bot')}`,warnings);return {warnings,limits}}
         }
         // 三个一批同时读，再多容易把 Orca 压到超时。结果按 bot 顺序合并，警告不会因为谁先读完而换位。
@@ -318,6 +314,17 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       })
       if(listing.truncated)warnings.push(t('agent 太多，可能漏掉在等你或卡住的'))
       const findWorkspace=workspaceIndex(workspaces),agentBySession=new Map(agents.map(a=>[a.orcaSessionId,a]))
+      // 每条派活只有一份，显示、去重和补详情都从这里出。补到详情后会变，每次现算。
+      const roster=():Task[]=>{
+        const {tasks,superseded}=mergeTasks(contexts,id=>byDispatch.has(id),id=>details.get(id)?.value?.dispatch?.followUpOf),ids=new Set(tasks.map(x=>x.work.dispatchId))
+        for(const x of superseded)replaced.set(x.work.dispatchId,{bot:x.bot.id,work:x.work})
+        for(const [id,x] of replaced){
+          const d=details.get(id)?.value?.dispatch,at=date(d?.completedAt),context=contexts.find(c=>c.bot.id===x.bot);seen.add(id)
+          if(ids.has(id)||at&&now-at>=DAY)replaced.delete(id)
+          else if(at&&context)tasks.push({bot:context.bot,chatByTitle:context.chatByTitle,work:{...x.work,idle:undefined,state:isSettled(d?.status)?d!.status!:'completed'},item:[...context.linked.values()].find(l=>l.link.ref===id||l.link.latest===id)?.item})
+        }
+        return tasks
+      }
       function current(w:Work){
         const d=details.get(w.dispatchId)?.value,resource=d?.terminalResource
         const live=byDispatch.get(w.dispatchId)
@@ -360,14 +367,12 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 只用已经读到的拼行，不发命令；缺的详情由后台补。
       const terminals=new Map<string,TerminalAgent|undefined>(),cached=(id:string)=>{seen.add(id);return details.get(id)?.value}
       const quiet=(w:Work,agent:Agent|undefined,progressAt:number):agent is Agent=>!isSettled(w.state)&&!w.idle&&agent?.state==='working'&&!!agent.updatedAt&&now-Math.max(progressAt,agent.updatedAt)>=STUCK_AFTER
-      // 事项里写着在干，但 worker 已经不在用的，不算。
-      const real=(w:Work)=>!w.linked||isSettled(w.state)||byDispatch.has(w.dispatchId)
       const build=async()=>{
         const rows:BoardRow[]=[]
-        for(const {bot,candidates,linked,chatByTitle} of contexts)for(const w of candidates.filter(real)){
-          const {d,worker,agent,workspace,progressAt}=current(w),association=linked.get(w.dispatchId),checked=agent&&histories.get(agent.orcaSessionId)
+        for(const {bot,chatByTitle,work:w,item,link} of roster()){
+          const {d,worker,agent,workspace,progressAt}=current(w),checked=agent&&histories.get(agent.orcaSessionId)
           const activityAt=activityEvidence(agent,progressAt,now,quiet(w,agent,progressAt)&&checked?.updatedAt===agent.updatedAt?checked?.history:undefined)
-          rows.push(inWar(owned(withReport(mergeRow(bot,w,association?.item,association?.link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,association?.item),wars.get(w.dispatchId)))
+          rows.push(inWar(owned(withReport(mergeRow(bot,w,item,link,worker,d,workspace,agent,terminals.get(w.dispatchId),activityAt,completion.get(w.dispatchId),await inheritedLaunch(d,cached))),bot,chatByTitle,w,item),wars.get(w.dispatchId)))
         }
         return local?rows:remoteChildren(rows,panes)
       }
@@ -394,14 +399,18 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         if(war!==undefined){wars.set(id,war);got=true}
         return war
       }
-      if(local)for(const {candidates} of contexts)for(const w of candidates){
+      const tasks=roster(),found=new Set(tasks.map(x=>x.work.dispatchId))
+      // 续派后 bot work list 只留新的一条，旧的就这样不见了。没读到新列表的 bot 不算。
+      const fresh=new Set(contexts.filter(c=>!c.reused).map(c=>c.bot.id))
+      for(const [id,x] of open)if(!found.has(id)&&fresh.has(x.bot))replaced.set(id,x)
+      if(local)for(const {work:w} of tasks){
         const {sessionId,agent,workspace}=current(w)
         if(!workspace||sessionId||isSettled(w.state)||!agent)continue
         if(!terminalByWorkspace.has(workspace.id)){try{terminalByWorkspace.set(workspace.id,(await orca.host.call('agents.list',{workspaceId:workspace.id})).agents)}catch{terminalByWorkspace.set(workspace.id,[])}}
         terminals.set(w.dispatchId,terminalByWorkspace.get(workspace.id)?.find(a=>a.sessionId&&a.sessionId===agent.orcaSessionId))
       }
       // 会发命令的都在这里，最多两条同时跑，免得压住 Orca。来了新一轮列表就停下，由那一轮接着补。
-      const all=contexts.flatMap(c=>c.candidates).filter(real).sort((a,b)=>Number(isSettled(a.state))-Number(isSettled(b.state))||b.startedAt-a.startedAt)
+      const all=tasks.map(x=>x.work).sort((a,b)=>Number(isSettled(a.state))-Number(isSettled(b.state))||b.startedAt-a.startedAt)
       const fill=async()=>{
         const stale=()=>plan!==fill
         // agent list 里 bot 聊天的标题是 bot 名；Home 这类没有事项的聊天，标题要问 bot chats。
@@ -437,7 +446,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           // 没读到的下次再读；其实没结束的不算。
           if(value===old?.value){if(old)details.set(id,old);else details.delete(id)}else if(!date(value?.dispatch?.completedAt))replaced.delete(id)
         }
-        if(local&&!stale())await findReports(contexts.flatMap(c=>c.candidates.filter(w=>isSettled(w.state)).map(w=>({id:w.dispatchId,at:c.linked.get(w.dispatchId)?.link.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)}))))
+        if(local&&!stale())await findReports(roster().filter(x=>isSettled(x.work.state)).map(({work:w,link})=>({id:w.dispatchId,at:link?.settledAt??date(details.get(w.dispatchId)?.value?.dispatch?.completedAt)??completion.get(w.dispatchId)})))
         // 读到详情后才分得清的主会话，这时再问一次标题。
         await titles()
         if(!got||stale())return
@@ -447,9 +456,10 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       }
       // 配对主机本来就是晚到补推，读齐了再给。
       if(!local)await start(fill)
-      const result=await read(),ids=new Set(result.rows.map(r=>r.id))
-      open=new Map([...partial?open:[],...contexts.flatMap(c=>c.candidates.filter(w=>!isSettled(w.state)&&real(w)).map(w=>[w.dispatchId,{bot:c.bot.id,work:w}] as const))])
-      strays=new Set((active?await active:[]).filter(w=>!ids.has(w.dispatchId)).map(w=>w.dispatchId))
+      const result=await read()
+      const bots=await botsPromise
+      open=new Map([...[...open].filter(([id,x])=>!fresh.has(x.bot)&&!replaced.has(id)&&bots.some(b=>b.id===x.bot)),...tasks.filter(x=>!isSettled(x.work.state)).map(x=>[x.work.dispatchId,{bot:x.bot.id,work:x.work}] as const)])
+      strays=new Set((active?await active:[]).filter(w=>!found.has(w.dispatchId)).map(w=>w.dispatchId))
       for(const id of histories.keys())if(!agentBySession.has(id))histories.delete(id)
       // 有 bot 没读到时不清理：它的派活只是这一轮没看见。
       if(!partial){

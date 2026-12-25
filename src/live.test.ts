@@ -251,3 +251,20 @@ test('补详情后只重拼已读到的：有 bot 主机不可达、标题又没
     assert.deepEqual([lists,chats],[2,4]);assert.equal((await w.request('board.get')).sessions?.[0].title,'Bot b · 主题')
   }finally{await w.deactivate()}
 })
+test('同一条派活在一个 bot 的列表、又在另一个 bot 的事项里，只算一条，以派它的 bot 为准',async()=>{
+  const {o,load}=fake();o.bots=['c','b']
+  o.works={b:[work('d')],c:[]};o.items={b:[],c:[{number:1,title:'事项',status:'in_progress',chat:{id:'x',kind:'chat',title:'主题'},links:[link('d')]}]}
+  o.agents=[chat('s')];o.workers=[active('d','s')]
+  const {rows,sessions}=await load()
+  assert.deepEqual([rows.map(r=>[r.id,r.bot,r.title]),sessions],[[['d','Bot b','活 d']],[]])
+})
+test('派活列表没读到、沿用上次的时，已被续派的旧派活不和续派一起算在干，补到结束时间后进已完成',async()=>{
+  const {o,load}=fake(),item=(more={})=>[{number:1,title:'事项',status:'in_progress',chat:{id:'x',kind:'chat',title:'主题'},links:[link('d1',more)]}]
+  o.works.b=[work('d1')];o.items.b=item();o.agents=[chat('s')];o.workers=[active('d1','s')]
+  await load();await tick()
+  o.items.b=item({latest:'d2'});o.workers=[active('d2','s')];o.fail=args=>args[1]==='work'
+  o.show=async id=>({dispatch:id==='d1'?{status:'completed',completedAt:new Date(T0-5000).toISOString()}:{}})
+  assert.deepEqual((await load()).rows.map(r=>[r.id,r.status]),[['d2','working']])
+  await tick()
+  for(const options of [{core:false},{}])assert.deepEqual((await load(options)).rows.map(r=>[r.id,r.status,r.completedAt]),[['d2','working',undefined],['d1','done',T0-5000]])
+})
