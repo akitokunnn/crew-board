@@ -53,7 +53,9 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
   const lanes = new Map<string, Promise<unknown>>()
   // 单条命令连不上可能只是机器忙，再探测一次也连不上才算整台掉线。有一条没等到回应，这一轮就不会用了，剩下的不再发；可有可无的只是同类不再发。
   const reader = (environment: string): typeof cli => <T>(...args: string[]) => {
-    const r = rounds.get(environment), slow = !!hosts.get(environment)?.slowRounds && args[0] !== 'terminal'
+    // 点击跳转不是采集：直接发，不排队、不跳过，也不算进这一轮。
+    if (args[0] === 'terminal') return readCli<T>(...args, '--environment', environment)
+    const r = rounds.get(environment), slow = !!hosts.get(environment)?.slowRounds
     const run = async () => {
       // 没发出去的按连不上报：data.ts 不会把它当成问过一次。
       if (r?.down || r?.lost || r?.skipped && optional(args)) throw Object.assign(new Error('skipped'), { code: 'remote_runtime_unavailable' })
@@ -68,7 +70,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
         throw e
       }
     }
-    // 忙的机器一条一条问；点击跳转不排队。
+    // 忙的机器一条一条问。
     if (!slow) return run()
     const next = (lanes.get(environment) ?? Promise.resolve()).then(run, run)
     lanes.set(environment, next.catch(() => {}))

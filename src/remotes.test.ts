@@ -404,3 +404,13 @@ test('只有标题或事项列表超时：状态照常更新，标题用已有�
   const cold = studio({ fail: cmd => cmd.startsWith('bot item') ? timeout() : undefined }), first = await cold.source.load(cold.orca)
   assert.deepEqual([first.rows.find(r => r.host)?.status, first.warnings, first.behind], ['working', ['Studio · Bot 报告关联暂不可读'], []])
 })
+
+test('采集超时或掉线后，点击跳转照样直接发命令', async () => {
+  const state: State = { ...up(), terminal: 't1' }, { source, orca, taken } = studio(state)
+  const row = (await source.load(orca)).rows.find(r => r.host)!
+  assert.equal(row.terminalHandle, 't1')
+  for (const fail of [timeout, refused]) {
+    state.fail = cmd => cmd.startsWith('terminal') ? undefined : fail(); await source.load(orca, undefined, { fresh: true }); taken()
+    assert.equal(await source.open(orca, row), 'worker'); assert.deepEqual(taken(), ['terminal switch --terminal t1'])
+  }
+})

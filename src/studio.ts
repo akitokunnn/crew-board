@@ -13,7 +13,7 @@ export const localRow: BoardRow = { ...fixture.rows[2], id: 'local' }
 type Fail = (cmd: string) => Error | undefined
 
 // 一台真走 createSource 的配对主机：一个 bot、一条在干的派活、一个在跑的主会话。fail 决定每条命令怎么失败。
-export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean; wait?: (cmd: string) => Promise<unknown> | undefined; listFails?: boolean; unpaired?: boolean; truncated?: boolean; items?: object[]; work?: string; agents?: object[] }, storage = new Map<string, unknown>(), graceMs = 2000) {
+export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean; wait?: (cmd: string) => Promise<unknown> | undefined; listFails?: boolean; unpaired?: boolean; truncated?: boolean; items?: object[]; work?: string; agents?: object[]; terminal?: string }, storage = new Map<string, unknown>(), graceMs = 2000) {
   const calls: string[] = [], logs: string[] = [], localCovered: (string[] | undefined)[] = []
   let active = 0
   const peak = { now: 0 }
@@ -38,6 +38,7 @@ export function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: 
     if (cmd.startsWith('bot item')) return { items: state.items ?? (state.truncated ? [{ number: 1, title: '事项', links: [], updatedAt: Date.now() }] : []), nextCursor: state.truncated ? 'more' : undefined }
     if (cmd.startsWith('bot chats')) return { chats: [{ id: 'home', title: 'Home' }] }
     if (cmd.startsWith('worktree ps')) return !state.child ? { worktrees: [] } : { worktrees: [{ agents: [{ orcaSessionId: 'home', state: 'working', updatedAt: Date.now(), children: [{ id: 'c', kind: 'agent', state: 'working', membership: 'live', description: '子任务', firstObservedAt: 1000 }] }] }] }
+    if (cmd.startsWith('orchestration worker-show') && state.terminal) return { terminalResource: { terminalHandle: state.terminal } }
     return {}
   }
   const local: Source = {
