@@ -93,6 +93,7 @@ Crew is a `trusted-worker` plugin: Orca does not sandbox it, because a sandboxed
 - **Nothing is uploaded.** Crew makes no network requests. For paired servers it asks the `orca` CLI, which uses the pairing you already set up.
 - **Nothing is changed.** It never starts or stops agents and never edits your files. It opens a workspace, terminal, report or link only when you click.
 - **History stays local.** Crew keeps summaries of results it sees for up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Summaries include titles, durations, tokens and report locations. Report bodies and full conversations stay out of history. For older tasks, see Orca items.
+- **The current board is stored too.** So that it can show at once after a restart, Crew also stores the current board, including rows from paired servers: titles, folders, log paths and each agent's latest progress line. It stays in Orca's plugin data on this computer.
 
 The source is plain TypeScript with no build step and no runtime dependencies, so you can check. The [full list of commands, files and Orca permissions](docs/how-it-works.md#access-in-detail) is in the docs.
 
