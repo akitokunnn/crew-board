@@ -434,3 +434,17 @@ test('派活已结束、它的会话却在等你回复时，按会话列出来�
   o.agents=[chat('s-d1','waiting'),chat('s-d2')];await load();await tick()
   assert.deepEqual((await load()).sessions?.map(s=>[s.id,s.status]),[['s-d1','waiting-person']])
 })
+test('认不出会话的终端 worker 已停、没列出来或在等你时，不藏同一工作区里别的在干的会话；它在干时仍只数一遍',async()=>{
+  const seen=async(activity:string,idle:boolean,status:string)=>{
+    const {o,load}=fake()
+    o.works.b=[work('d',{idle})];o.items.b=[{number:1,title:'事项',status,chat:{id:'home',kind:'chat',title:'主题'},links:[{kind:'dispatch',ref:'d',latest:null}]}]
+    o.agents=[chat('mine','working',{worktreeId:'ws'})];o.workers=[active('d','',{resource:{endpointIncarnation:'pty:1',worktreeId:'ws'},projection:{stage:{activity}}})]
+    o.fail=args=>args[1]==='worker-show'
+    await load({fresh:true});await tick();const {rows,sessions}=await load({fresh:true})
+    return [rows.map(r=>r.status),sessions?.map(s=>s.id)]
+  }
+  assert.deepEqual(await seen('done',true,'done'),[[],['mine']])
+  assert.deepEqual(await seen('done',true,'in_progress'),[['idle'],['mine']])
+  assert.deepEqual(await seen('waiting',false,'in_progress'),[['waiting-person'],['mine']])
+  assert.deepEqual(await seen('working',false,'in_progress'),[['working'],[]])
+})

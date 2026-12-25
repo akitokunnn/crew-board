@@ -359,10 +359,12 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       // 空闲的也给，显示哪些由 worker.ts 定：它再开始干时，不用重读就能列出来。
       const mainSessions=async(rows:BoardRow[],tasks:Task[]):Promise<MainSession[]>=>{
         const owners=new Set(rows.filter(running).map(r=>r.owner)),idle=(a:Agent)=>a.state==='done'||a.state==='idle'
+        // 认不出会话的，只有正显示为在干时才可能就是某个在干的会话。
+        const working=new Set(rows.filter(r=>r.status==='working').map(r=>r.id))
         const holders=tasks.flatMap(({work:w}):Holder[]=>{
           const {d,sessionId,agent,place}=current(w),keys=[sessionId,agent?.orcaSessionId,agent?.paneKey,d?.dispatch?.assigneePaneKey].filter(x=>x!==undefined)
           // 详情读到了也没写是哪个会话的，就当认不出，不去猜。
-          return keys.length||!d&&!isSettled(w.state)?[{keys,place,startedAt:w.startedAt}]:[]
+          return keys.length||!d&&working.has(w.dispatchId)?[{keys,place,startedAt:w.startedAt}]:[]
         })
         const live=agents.filter(a=>a.state==='working'||isWaiting(a.state)||idle(a)),others=live.filter(a=>!isWaiting(a.state))
         let free=freeSessions(others,holders,()=>false,()=>undefined,()=>false)
