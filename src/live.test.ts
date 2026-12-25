@@ -1,0 +1,96 @@
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
+import type { cli } from './cli'
+import { createSource, type LoadOptions } from './data'
+import { fixture } from './fixtures'
+import { createWorker } from './worker'
+
+const T0=1_800_000_000_000
+const orca=()=>{const values=new Map<string,any>();return {storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async(m:string)=>m==='agents.list'?{agents:[]}:{workspaces:[{id:'ws',name:'main',branch:'main',path:'C:/test'}]}}} as unknown as OrcaWorkerApi}
+const tick=async(n=60)=>{for(let i=0;i<n;i++)await new Promise<void>(r=>setImmediate(r))}
+const chat=(id:string,state='working',more={})=>({orcaSessionId:id,paneKey:`p-${id}`,kind:'chat',state,updatedAt:T0,title:id,...more})
+const work=(id:string,more={})=>({id,dispatchId:id,title:`活 ${id}`,agent:'claude',state:'working',startedAt:T0-1000,...more})
+const active=(id:string,session:string,more={})=>({dispatchId:id,resource:{endpointIncarnation:`structured:${session}`,worktreeId:'ws'},projection:{provider:{id:'claude',model:'claude-opus'},stage:{activity:'working'}},...more})
+
+/** 一台假的 Orca：works、items、agents、workers 可随时改；show、brief、fail 控制单条命令的回应。 */
+function fake(now=()=>T0){
+  const o={bots:['b'],works:{b:[]} as Record<string,any[]>,items:{b:[]} as Record<string,any[]>,agents:[] as any[],workers:[] as any[],calls:[] as string[][],
+    show:async(_id:string):Promise<any>=>({}),brief:async(_id:string):Promise<any>=>({}),inbox:[] as any[],fail:(_args:string[])=>false}
+  const read=(async(...args:string[])=>{
+    o.calls.push(args)
+    if(o.fail(args))throw new Error('timeout')
+    const flag=(name:string)=>args[args.indexOf(name)+1]
+    if(args[0]==='agent'&&args[1]==='list')return {agents:o.agents}
+    if(args[0]==='bot'&&args[1]==='list')return {bots:o.bots.map(id=>({id,name:`Bot ${id}`}))}
+    if(args[1]==='work')return {items:o.works[flag('--bot')]??[]}
+    if(args[1]==='item')return {items:o.items[flag('--bot')]??[]}
+    if(args[1]==='chats')return {chats:[]}
+    if(args[1]==='worker-list'){
+      const from=args.includes('--cursor')?Number(flag('--cursor')):0,more=from+100<o.workers.length
+      return {workers:o.workers.slice(from,from+100),page:{hasMore:more,nextCursor:more?String(from+100):null}}
+    }
+    if(args[1]==='worker-show')return o.show(flag('--dispatch'))
+    if(args[1]==='brief')return o.brief(flag('--dispatch'))
+    if(args[1]==='inbox')return {messages:o.inbox}
+    throw new Error(args.join(' '))
+  }) as typeof cli
+  const api=orca(),source=createSource(read,now,{load:async(_n,_w,rows)=>rows})
+  return {...o,o,source,load:(options?:LoadOptions)=>source.load(api,undefined,options),count:(name:string)=>o.calls.filter(a=>a[1]===name).length}
+}
+
+test('详情一直读不回来，新派的活也马上列出，标题、状态、模型和工作区都在',async()=>{
+  const {o,load}=fake()
+  o.works.b=[work('d1'),work('d2')];o.agents=[chat('s1'),chat('s2','done')];o.workers=[active('d1','s1'),active('d2','s2')]
+  o.show=()=>new Promise(()=>{});o.brief=()=>new Promise(()=>{})
+  const {rows,sessions}=await load()
+  assert.deepEqual(rows.map(r=>[r.id,r.title,r.status,r.model,r.workspace,r.sessionId]),[['d1','活 d1','working','claude-opus','main','s1'],['d2','活 d2','idle','claude-opus','main','s2']])
+  assert.deepEqual(sessions,[],'worker 的会话不算主会话')
+})
+test('补详情的途中，结束的活马上移走，别的活状态照常更新，同一条不读两次',async()=>{
+  const {o,load,count}=fake()
+  o.works.b=[work('d1'),work('d2')];o.agents=[chat('s1'),chat('s2')];o.workers=[active('d1','s1'),active('d2','s2')]
+  const release:(()=>void)[]=[];o.show=()=>new Promise(r=>release.push(()=>r({worker:{startOptions:{launch:{effective:{effort:'high'}}}}})))
+  await load();await tick();assert.equal(count('worker-show'),1)
+  o.works.b=[work('d1',{state:'completed'}),work('d2')];o.agents=[chat('s2','done')];o.workers=[active('d2','s2')]
+  const {rows}=await load()
+  assert.deepEqual(rows.map(r=>[r.id,r.status]),[['d2','idle'],['d1','done']])
+  assert.equal(count('worker-show'),1,'上一轮那条还在读，不重复')
+  while(release.length){release.splice(0).forEach(f=>f());await tick()}
+  const shown=o.calls.filter(a=>a[1]==='worker-show').map(a=>a[3])
+  assert.equal(shown.filter(id=>id==='d2').length,1)
+})
+test('详情补完通知一次，不重跑列表就能拿到思考档和 War Room；读不到详情时不反复通知',async()=>{
+  const {o,load}=fake();let filled=0
+  o.works.b=[work('d1')];o.agents=[chat('s1')];o.workers=[active('d1','s1')]
+  o.show=async()=>({worker:{startOptions:{launch:{effective:{model:'claude-opus',effort:'high'}}}}})
+  o.brief=async()=>({preamble:'=== TASK ===\nWar: 20260101-0900-demo 演示'})
+  const first=await load({filled:()=>{filled++}});assert.equal(first.rows[0].effort,'')
+  await tick();assert.equal(filled,1)
+  o.calls.length=0
+  const next=await load({core:false})
+  assert.deepEqual([next.rows[0].effort,next.rows[0].war?.name],['high','演示']);assert.equal(o.calls.length,0)
+  o.works.b=[work('d1'),work('d3')];o.workers.push(active('d3','s3'));o.fail=args=>args[1]==='worker-show'||args[1]==='brief'
+  await load({filled:()=>{filled++}});await tick();assert.equal(filled,1)
+})
+test('终端里的 worker 还没读到详情时，不把它的会话当成新的主会话',async()=>{
+  const {o,load}=fake()
+  o.works.b=[];o.agents=[chat('mine')];await load();await tick()
+  o.works.b=[work('d1')];o.agents=[chat('mine'),chat('tui')];o.workers=[active('d1','',{resource:{endpointIncarnation:'pty:1'}})]
+  o.show=async()=>({dispatch:{assigneePaneKey:'p-tui'}})
+  assert.deepEqual((await load()).sessions?.map(s=>s.id),['mine'])
+  await tick()
+  const {rows,sessions}=await load({core:false})
+  assert.deepEqual([rows[0].sessionId,sessions?.map(s=>s.id)],['tui',['mine']])
+})
+test('详情补到后面板自动更新，不再跑一轮列表',async()=>{
+  const loads:boolean[]=[];let effort='',fill:()=>void=()=>{}
+  const main=createWorker({load:async(_o,_c,opt)=>{loads.push(!!opt?.core);if(opt?.core)fill=()=>opt.filled!();return {rows:[{...fixture.rows[2],effort}],warnings:[],observedAt:Date.now()}},open:async()=>'terminal',openPanel:async()=>{}},{files:[],localMs:60000})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const until=async(ok:()=>Promise<boolean>)=>{for(let i=0;i<200;i++){if(await ok())return;await new Promise(r=>setTimeout(r,10))}assert.fail('超时')}
+  try{
+    await until(async()=>(await w.request('board.get')).updatedAt!==null)
+    effort='xhigh';fill()
+    await until(async()=>(await w.request('board.get')).rows[0].effort==='xhigh')
+    assert.deepEqual(loads,[true,false])
+  }finally{await w.deactivate()}
+})

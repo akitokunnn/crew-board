@@ -1,7 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createWorker, barText } from './worker'
 import { fixture } from './fixtures'
-import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail } from './data'
+import { mergeRow, workspaceIndex, activityEvidence, resolvePluginKey, inheritedLaunch, createSource, type Detail, type Source } from './data'
 import type { cli } from './cli'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { DAY, STUCK_AFTER, counts, visibleRows,type Snapshot } from './protocol'
@@ -11,6 +11,13 @@ import { tmpdir } from 'node:os'
 async function readySnapshot(get:()=>Promise<Snapshot>){
   for(let i=0;i<50;i++){const s=await get();if(s.updatedAt!==null)return s;await new Promise<void>(r=>setImmediate(r))}
   throw new Error('缓存恢复没有发布快照')
+}
+
+// 列表先返回，详情在后台补；等它补完再读一次。
+async function loadFull(source:Source,orca:OrcaWorkerApi){
+  await source.load(orca)
+  for(let i=0;i<60;i++)await new Promise<void>(r=>setImmediate(r))
+  return source.load(orca,undefined,{core:false})
 }
 
 test('按真实活动、进度和 24 小时完成时间分类，不凭空推断档位',()=>{
@@ -87,12 +94,12 @@ test('稳定轮询每个 bot 两次 CLI 加 agent 和 worktree ps 各一次，�
   }) as typeof cli
   const values=new Map<string,any>();const orca={storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[{id:'identity:wt2:local:x',name:'main',branch:'main',projectId:'repo',path:'C:/test'}]})}} as unknown as OrcaWorkerApi
   const source=createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]})
-  const first=await source.load(orca);assert.equal(first.rows.length,1);assert.equal(first.rows.find(r=>r.status==='working')?.title,'实际标题')
+  const first=await loadFull(source,orca);assert.equal(first.rows.length,1);assert.equal(first.rows.find(r=>r.status==='working')?.title,'实际标题')
   calls.length=0;const reopened=createSource(read,()=>now,{load:async(_now,_workspaces,rows)=>rows??[]});let coreBefore=false
   await reopened.load(orca,async data=>{coreBefore=true;assert.equal(data.rows.length,1);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)})
   assert.equal(coreBefore,true);assert.equal(calls.length,4)
   calls.length=0;now+=30000;await source.load(orca);assert.equal(calls.length,4);assert.equal(calls.filter(a=>a.includes('worker-show')).length,0)
-  calls.length=0;state='failed';now+=30000;const completed=await source.load(orca);assert.equal(calls.filter(a=>a.includes('worker-show')).length,1);assert.equal(completed.rows.find(r=>r.status==='done')?.completedAt,now)
+  calls.length=0;state='failed';now+=30000;const completed=await loadFull(source,orca);assert.equal(calls.filter(a=>a.includes('worker-show')).length,1);assert.equal(completed.rows.find(r=>r.status==='done')?.completedAt,now)
   botCount=2;failed=true;now+=11*60000;const partial=await source.load(orca);assert.equal(partial.rows.length,1);assert.ok(partial.warnings.some(w=>w.includes('Bot1')))
 })
 test('配对主机上的 bot 不读 work / item，也不产生警告',async()=>{
@@ -206,9 +213,9 @@ test('已结算 dispatch 只读一次收件箱取 worker_done 的 reportPath，�
   const state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'评审',agent:'claude',state:'completed',startedAt:now-600000},{id:'w2',dispatchId:'ctx_b',title:'旧',agent:'codex',state:'completed',startedAt:now-600000}],
     inbox:{messages:[{type:'worker_done',payload:JSON.stringify({dispatchId:'ctx_a',reportPath:report})},{type:'worker_done',payload:JSON.stringify({dispatchId:'ctx_b',reportPath:'C:/不存在/report.md'})},{type:'status',payload:'{}'}]}}
   const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows})
-  const rows=(await source.load(fakeOrca())).rows
+  const rows=(await loadFull(source,fakeOrca())).rows
   assert.equal(rows.find(r=>r.id==='ctx_a')?.reportPath,report);assert.equal(rows.find(r=>r.id==='ctx_b')?.reportPath,undefined)
-  state.calls.length=0;await source.load(fakeOrca());assert.equal(state.calls.filter(a=>a[1]==='inbox').length,0)
+  state.calls.length=0;await loadFull(source,fakeOrca());assert.equal(state.calls.filter(a=>a[1]==='inbox').length,0)
 })
 test('Orca 重启时短暂报结束、随后又在干的 dispatch 回到进行中，不留在已完成',async()=>{
   let now=Date.now()
@@ -263,14 +270,14 @@ test('恢复运行时废弃详情和关联中残留的结束时间',()=>{
 test('已成功读过的历史详情缺结束时间也不定期重查',async()=>{
   const state={now:Date.now(),calls:[] as string[][],detail:{dispatch:{}},works:Array.from({length:20},(_,i)=>({id:String(i),dispatchId:'ctx_'+i,title:'t',agent:'codex',state:'completed',startedAt:1}))}
   const source=createSource(readerOf(state),()=>state.now,{load:async(_n,_w,r)=>r}),api=fakeOrca()
-  await source.load(api);state.calls=[];state.now+=660000;await source.load(api)
+  await loadFull(source,api);state.calls=[];state.now+=660000;await loadFull(source,api)
   assert.equal(state.calls.filter(a=>a[1]==='worker-show').length,0)
 })
 test('24 小时前完成的派活读过一次详情后不再重读；某个 bot 暂时读不到也不丢已读的详情',async()=>{
   const state={now:Date.now(),calls:[] as string[][],detail:{dispatch:{completedAt:new Date(Date.now()-3*DAY).toISOString()}},works:Array.from({length:20},(_,i)=>({id:String(i),dispatchId:'ctx_'+i,title:'t',agent:'codex',state:'completed',startedAt:Date.now()-4*DAY}))}
   let offline=false;const read=readerOf(state)
   const source=createSource((async(...args:string[])=>{if(offline&&args[1]==='work')throw new Error('timeout');return read(...args)}) as typeof cli,()=>state.now,{load:async(_n,_w,r)=>r}),api=fakeOrca()
-  const reads=async()=>{state.calls=[];state.now+=30000;await source.load(api);return state.calls.filter(a=>a[1]==='worker-show').length}
+  const reads=async()=>{state.calls=[];state.now+=30000;await loadFull(source,api);return state.calls.filter(a=>a[1]==='worker-show').length}
   assert.equal(await reads(),20)
   assert.deepEqual([await reads(),await reads(),await reads()],[0,0,0])
   offline=true;await reads();offline=false
@@ -384,11 +391,11 @@ test('主会话：在干的 agent 去掉派活 worker 和 Orca 在跑的 worker�
     throw new Error(cmd)
   }) as typeof cli
   const source=createSource(read,()=>now,{load:async(_n,_w,rows)=>rows})
-  const result=await source.load(fakeOrca())
+  const result=await loadFull(source,fakeOrca())
   assert.deepEqual(result.sessions,[{id:'home',title:'Pico · Home',paneKey:'p-home',bot:'Pico'},{id:'topic',title:'Pico · 派活看板',paneKey:undefined,bot:'Pico',status:'idle'},{id:'mine',title:'自己开的会话',paneKey:undefined}])
   assert.deepEqual(result.rows.map(r=>[r.id,r.owner,r.bot]),[['d1','topic','Pico'],['d2','topic','Pico'],['d3',undefined,'Pico']])
   // 标题问过一次就记住，下一轮不再问。
-  calls.length=0;await source.load(fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
+  calls.length=0;await loadFull(source,fakeOrca());assert.equal(calls.filter(a=>a[1]==='chats').length,0)
 })
 test('Home 聊天派出去的活也挂到 Home 主会话下（事项里 Home 的 kind 是 home）',async()=>{
   const now=Date.now()
@@ -425,12 +432,12 @@ test('Orca 派活的 war 标记从任务书读；续派的任务书没写就沿 
     throw new Error(cmd)
   }) as typeof cli
   const orca=fakeOrca()
-  const rows=(await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(orca)).rows
+  const rows=(await loadFull(createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}),orca)).rows
   assert.deepEqual(rows.find(r=>r.id==='d3')?.war,{id:'20261212-1728-demo-b1',name:'演示第一批'})
   assert.equal(rows.find(r=>r.id==='p')?.war,undefined)
   // 重开（缓存恢复）后不再读任务书，war 照旧。
   calls.length=0
-  const again=(await createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}).load(orca)).rows
+  const again=(await loadFull(createSource(read,()=>now,{load:async(_n,_w,rows)=>rows}),orca)).rows
   assert.equal(calls.filter(a=>a[1]==='brief').length,0);assert.equal(again.find(r=>r.id==='d3')?.war?.name,'演示第一批')
 })
 
