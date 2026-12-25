@@ -180,3 +180,12 @@ test('不是 bot 派的 worker 按在跑的会话列出并计数：没有 bot �
   assert.deepEqual([await listed(),await listed()],[['mine'],['mine','s1']])
   other.o.fail=args=>args[1]==='work';assert.deepEqual(await listed(),['mine'])
 })
+test('停着、事项已取消或已完成的派活不在进行中，再动起来自己回来',async()=>{
+  const {o,load}=fake(),item=(number:number,status:string,ref:string)=>({number,title:'事项',status,chat:{id:'c',kind:'chat',title:'主题'},links:[link(ref)]})
+  o.works.b=[work('cancelled',{idle:true}),work('finished',{idle:true}),work('waiting',{idle:true}),work('busy')]
+  o.items.b=[item(1,'canceled','cancelled'),item(2,'done','finished'),item(3,'in_progress','waiting'),item(4,'canceled','busy')]
+  const ids=async()=>(await load()).rows.map(r=>[r.id,r.status])
+  assert.deepEqual(await ids(),[['waiting','idle'],['busy','working']])
+  o.works.b[0]=work('cancelled')
+  assert.deepEqual(await ids(),[['cancelled','working'],['waiting','idle'],['busy','working']])
+})

@@ -239,7 +239,9 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
             const doneAt=(x:Work)=>linked.get(x.dispatchId)?.link.settledAt??date(details.get(x.dispatchId)?.value?.dispatch?.completedAt)??completion.get(x.dispatchId)
             // 超过 24 小时的不显示，但详情要留着：靠它的结束时间才知道不用再读，删了下一轮又会逐条重读。
             for(const x of works)if(details.has(x.dispatchId))seen.add(x.dispatchId)
-            const active=works.filter(x=>!isSettled(x.state)),recent=works.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
+            // 停着、事项又已经取消或完成的，没人在等它，不放进行中；再动起来 idle 会消失，自己就回来。
+            const closed=(x:Work)=>x.idle&&['done','canceled','cancelled'].includes(linked.get(x.dispatchId)?.item.status??'')
+            const active=works.filter(x=>!isSettled(x.state)&&!closed(x)),recent=works.filter(x=>isSettled(x.state)).filter(x=>{const at=doneAt(x);return at===undefined||now-at<DAY}),done=recent.slice(0,LIMIT)
             // 列表按开始时间倒序；被截掉的第一条之前那条仍在 24 小时内（完成时间不早于开始），才说明真的少显示了。
             const edge=done.at(-1);if(recent.length>LIMIT&&edge&&now-(doneAt(edge)??edge.startedAt)<DAY)warnings.push(`${bot.name}${t(' 完成任务最多检查最新 ')}${LIMIT}${t(' 条')}`)
             const candidates=[...active,...done]

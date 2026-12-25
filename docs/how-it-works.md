@@ -55,7 +55,7 @@ The session that dispatched the members, or that announced the war, is its lead.
 
 The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.
 
-Orca reports an open worker as idle through `bot work list` or a finished turn (`done`). A request for human input or a pending coordinator question takes precedence. Elapsed time alone never makes a worker idle. A quiet worker needs evidence of inactivity and no running tool to be marked stuck. Crew counts working children separately even when their parent is idle.
+Orca reports an open worker as idle through `bot work list` or a finished turn (`done`). An idle worker whose item is done or canceled is no longer listed in In progress. A request for human input or a pending coordinator question takes precedence. Elapsed time alone never makes a worker idle. A quiet worker needs evidence of inactivity and no running tool to be marked stuck. Crew counts working children separately even when their parent is idle.
 
 ## Refresh
 
