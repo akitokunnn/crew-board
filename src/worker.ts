@@ -10,7 +10,7 @@ import { ownState } from './activity'
 import { EMPTY, counts, isRecent, longAway, recall, activeStatus, mainWorking, workingTotal, running, visibleRows, publicRows, type BoardRow, type MainSession, type Snapshot, type Status } from './protocol'
 import { language, t, setLanguage, type Language } from './i18n'
 import { LOCALE_KEY } from './cache-key'
-import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson } from './cache'
+import { SNAPSHOT_KEY,cacheGet,cacheSet,cleanJson,protectView } from './cache'
 
 // Orca 把派活、进度、worker_done、bot 任务写在这三个 SQLite 里；只 stat 它们当「该刷新了」的提示，不读内容。
 // macOS 上 bot 的两个库平时没有 -wal，写入直接落在主文件，所以两种都看。
@@ -56,6 +56,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const remember=(s:Snapshot)=>history.remember(s.rows.filter(r=>!r.host||!s.behind?.some(b=>b.host===r.host)))
       const useLocale=(locale:string)=>{lang=language(locale);setLanguage(locale)}
       const restored=(async()=>{
+        protectView(orca.storage,snapshotKey(viewKey()))
         // worker 问不到 Orca 的界面语言，只能记住面板上次报的，不然每次启动都先按系统语言来。
         const locale=await cacheGet<string>(orca.storage,LOCALE_KEY);if(locale)useLocale(locale)
         const stored=await cacheGet<Snapshot>(orca.storage,snapshotKey(viewKey()))??await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY),cached=stored&&recall(stored)
@@ -213,6 +214,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const switchHost=async()=>{
         const key=viewKey(),before=raw,beforeSessions=snapshot.sessions;raw=[];known=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
         const epoch=++revision;pending=undefined;again=undefined
+        protectView(orca.storage,snapshotKey(key))
         // 内存里读过的比存盘的新。
         const live=source.current?.(),stored=live?undefined:await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
         const cached:Snapshot|undefined=live?{rows:live.rows,sessions:live.sessions,...notes(live),updatedAt:Date.now()}:stored&&recall(stored)

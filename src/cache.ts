@@ -29,9 +29,10 @@ const register=(store:CacheStore,room:Room)=>room.listed??=(async()=>{
   }
 })()
 export async function cacheGet<T>(store:CacheStore,key:string):Promise<T|undefined>{
-  if(key.startsWith(SNAPSHOT_KEY))roomOf(store).view=key
   try{return (await store.get(key)) as T??undefined}catch{return undefined}
 }
+/** 存满时不删这份快照。只由 worker 在启动和切换视图时设，读写别的快照不影响它。 */
+export const protectView=(store:CacheStore,key:string)=>{roomOf(store).view=key}
 export async function cacheDelete(store:CacheStore,key:string){
   roomOf(store).sizes.delete(key);await store.delete?.(key).catch(()=>{})
 }
@@ -80,7 +81,6 @@ async function flush(store:CacheStore,room:Room,key:string,slot:Slot):Promise<bo
 // 写失败后隔 10 秒重试，再失败就加倍，最长 5 分钟；其间再来的值只换成最新的，到点一起补写。返回 false 表示这次还没存进去。
 export async function cacheSet(store:CacheStore,key:string,value:unknown,replaces?:string){
   const room=roomOf(store),data=cleanJson(value),waiting=room.slots.get(key)
-  if(key.startsWith(SNAPSHOT_KEY))room.view=key
   if(waiting){waiting.data=data;return waiting.run??false}
   const slot:Slot={data,replaces,wait:RETRY_MIN};room.slots.set(key,slot)
   return slot.run=flush(store,room,key,slot)

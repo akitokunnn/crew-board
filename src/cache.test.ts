@@ -1,7 +1,7 @@
 import { test,assert } from 'orca/testing'
 import { mock } from 'node:test'
 import { randomBytes } from 'node:crypto'
-import { cacheGet,cacheSet,packedGet,packedSet } from './cache'
+import { cacheGet,cacheSet,packedGet,packedSet,protectView } from './cache'
 import { createWorker } from './worker'
 import { createHistory } from './history-store'
 import { HISTORY_KEY } from './history'
@@ -60,7 +60,8 @@ test('可重建的都删完还写不进，才删没在看的配对主机的快�
   const store=orcaStore(MiB),shot=['x'.repeat(200*1024)]
   for(const key of ['board.snapshot.v1','board.snapshot.v1:all','board.snapshot.v1:old1','board.snapshot.v1:old2','board.snapshot.v1:viewing'])store.values.set(key,shot)
   await packedSet(store,'board.local.v8.0','"cursor"')
-  await cacheGet(store,'board.snapshot.v1:viewing')
+  // 读别的快照不会换掉正在看的那份。
+  protectView(store,'board.snapshot.v1:viewing');await cacheGet(store,'board.snapshot.v1:old1')
   assert.equal(await cacheSet(store,HISTORY_KEY,['x'.repeat(150*1024)]),true)
   assert.deepEqual([...store.values.keys()].sort(),[HISTORY_KEY,'board.snapshot.v1','board.snapshot.v1:all','board.snapshot.v1:old2','board.snapshot.v1:viewing'])
 })
@@ -112,4 +113,17 @@ test('快照没存进去、又变回上次存过的样子时，补写的是现�
     store.set=set;mock.timers.tick(10000);await settle();worker.deactivate()
     assert.deepEqual((store.values.get(key) as {rows:{id:string}[]}).rows.map(r=>r.id),['a'])
   }finally{mock.timers.reset()}
+})
+
+test('worker 用内存里的数据切到某台主机后，存满时留着这台的快照',async()=>{
+  const store=orcaStore(MiB),shot=['x'.repeat(200*1024)],handlers=new Map<string,(input?:unknown)=>any>();let key='all'
+  const result=()=>({rows:[],warnings:[],observedAt:Date.now()})
+  const worker=createWorker({viewKey:()=>key,current:result,load:async()=>result(),setMode:()=>{key='seen';return true}} as any,{files:[]})
+  worker.activate({storage:store,log:()=>{},host:{call:async()=>({})},panels:{handle:(name:string,fn:()=>any)=>handlers.set(name,fn),post:()=>{}},events:{on:()=>{}},commands:{register:()=>{}}} as any)
+  try{
+    await handlers.get('board.refresh')!();await handlers.get('board.host')!({mode:'follow'});await settle()
+    for(const id of ['a','seen','old1','old2','old3'])store.values.set('board.snapshot.v1:'+id,shot)
+    await cacheGet(store,'board.snapshot.v1:a');await cacheSet(store,HISTORY_KEY,['x'.repeat(150*1024)])
+    assert.ok(store.values.has('board.snapshot.v1:seen'));assert.equal(store.values.has('board.snapshot.v1:a'),false)
+  }finally{worker.deactivate()}
 })
