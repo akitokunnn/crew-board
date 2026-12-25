@@ -34,7 +34,7 @@ For each bot, only the latest 100 finished tasks and 100 items are checked, plus
 3. War Rooms and main sessions, side by side.
 4. The workers, dispatched runs and subagents, indented below them.
 
-Every heading shows a short count: a total for machines and bots, while a chat reads `1 + 2 Working` when it is running itself and 2 of the agents it dispatched are working. `▾` in front means open, `▸` folded: a folded heading is dimmed and says how many chats or tasks it hides. A chat with nothing below it has no arrow. Folded groups stay folded. Work with no known main session comes last under its bot, or under its machine when the bot is unknown too. When something is waiting for you or stuck, the counts appear to the right of In progress, and nowhere when there is none. A folded machine, bot, chat or War Room says so on its heading too, in place of how many it hides. The last known state on an offline machine does not count. When a bot item is at Needs you with its question unanswered, its chat is marked Waiting for you too if it is already on the board, and still counts as working if it is.
+Every heading shows a short count: `1 + 2 Working` means 1 main chat and 2 of the agents it dispatched are working. `▾` in front means open, `▸` folded: a folded heading is dimmed and says how many chats or tasks it hides. A chat with nothing below it has no arrow. Folded groups stay folded. Work with no known main session comes last under its bot, or under its machine when the bot is unknown too. When something is waiting for you or stuck, the counts appear to the right of In progress, and nowhere when there is none. A folded machine, bot, chat or War Room says so on its heading too, in place of how many it hides. The last known state on an offline machine does not count. When a bot item is at Needs you with its question unanswered, its chat is marked Waiting for you too if it is already on the board, and still counts as working if it is.
 
 The order is stable: groups and rows go by start time, and only new or finished work changes it. Rows that are stuck or waiting for you go first.
 
@@ -52,10 +52,9 @@ The session that dispatched the members, or that announced the war, is its lead.
 
 ## What a row shows
 
-- Status, running time, agent, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them, and the agent is left out when the model name already says Claude.
-- The latest progress note and the row's subagents. Finished rows show tokens; on unfinished rows they are in the tooltip.
+- Agent, running time, status, model, reasoning effort and `fast`. Model and effort appear only when there is real evidence for them.
+- Tokens, the latest progress note, and the row's subagents.
 - **Report** on finished rows. It opens a linked pull request in your browser, or the report file in Orca's editor when the file is inside an Orca workspace. For a file elsewhere it shows the path. With no file, it shows the text in the panel.
-- An idle row shows only how long it has been idle, its latest progress and its subagents. Hover for the rest.
 - Click a title to open the agent's terminal or workspace. A dispatched run opens only when its folder is an Orca workspace. Subagent lines are not clickable.
 
 The status bar item reads `4 + 10 Working`: main sessions running plus dispatched agents working. Hover for the split. When one side is zero only the total is shown, and `· N Stuck` is added only when something is stuck.

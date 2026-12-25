@@ -35,7 +35,7 @@
 - **Everyone on one screen.** Orca bot workers, Claude Code and Codex subagents, and the Codex, Claude Code and Gemini CLI runs started with [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow). CLI runs you start by hand in a plain terminal are not recognised.
 - **Trouble comes first.** Agents that are stuck or waiting for you are highlighted and listed first.
 - **All your machines.** See this computer and every paired Orca server together by default.
-- **The details that matter.** Status, running time, model, reasoning effort and latest progress on each row, plus tokens once it is done. Click a title to open the agent's terminal or workspace. A dispatched run opens only when its folder is an Orca workspace. Subagent lines are not clickable. **Report** shows what it delivered.
+- **The details that matter.** Model, reasoning effort, running time, tokens and latest progress on each row. Click a title to open the agent's terminal or workspace. A dispatched run opens only when its folder is an Orca workspace. Subagent lines are not clickable. **Report** shows what it delivered.
 - **Read-only and private.** No telemetry, no uploads, no connections of its own.
 
 ## Install
