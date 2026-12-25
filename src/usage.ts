@@ -35,10 +35,10 @@ export function claudeTokens(usage:any):number|undefined{
   if(!usage||typeof usage.input_tokens!=='number'||typeof usage.output_tokens!=='number')return
   return usage.input_tokens+usage.output_tokens+(usage.cache_creation_input_tokens??0)+(usage.cache_read_input_tokens??0)
 }
-export function ingestUsage(result:Parsed,line:string,provider:Provider){
+export function ingestUsage(result:Parsed,line:string,provider:Provider,parse:()=>any=()=>JSON.parse(line)){
   if(provider==='codex'&&!result.spawn&&!/token_count|thread_settings_applied|Your Orca session ID is:|"type":\s*"(?:session_meta|UserMessage)"|"role":\s*"assistant"|War: \d{8}/.test(line))return
   if(provider==='claude'&&!/"type":\s*"(?:assistant|attachment|user|custom-title|ai-title)"/.test(line))return
-  let j:any;try{j=JSON.parse(line)}catch{return}
+  let j:any;try{j=parse()}catch{return}
   if(provider==='claude'){
     if(j.sessionId)result.sessionId=j.sessionId
     if(j.cwd)result.cwd=j.cwd

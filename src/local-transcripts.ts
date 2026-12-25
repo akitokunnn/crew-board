@@ -7,13 +7,16 @@ import { setImmediate as yieldLoop } from 'node:timers/promises'
 export type Provider='codex'|'claude'
 export type Cursor={offset:number;mtime:number;size?:number}
 export type FileStat={size:number;mtimeMs:number}
+// 每读一块都要等一次异步往返，电脑满载时要十来毫秒：默认 64 KiB 一块只有约 10 MB/s，4 MiB 一块快几十倍。
+const CHUNK=4*1024*1024
 // 按字节增量读取；只在新块里找换行，完整行才拼接一次，未完成的尾行下轮重读。
 export async function readNewLines(path:string,state:Cursor,s:FileStat,consume:(line:string)=>void,provider?:Provider){
   if(state.mtime===s.mtimeMs&&state.size===s.size)return
   let pending:Buffer[]=[],pendingSize=0
   let sliceAt=performance.now()
-  const markers=provider==='codex'?['token_count','thread_settings_applied','Your Orca session ID is:','run_codex.py','run_claude.py','run_gemini.py','function_call_output','custom_tool_call_output','CommandExecution','session_meta','turn_context']:provider==='claude'?['"type":"assistant"','"type":"attachment"','"type":"user"','"type":"custom-title"','"type":"ai-title"','tool_result']:undefined
-  if(s.size>state.offset)for await(const data of createReadStream(path,{start:state.offset,end:s.size-1})){
+  // 大行多半是工具输出，最常见的标记排前面，命中就不用再扫整行。
+  const markers=provider==='codex'?['function_call_output','custom_tool_call_output','CommandExecution','token_count','thread_settings_applied','Your Orca session ID is:','run_codex.py','run_claude.py','run_gemini.py','session_meta','turn_context']:provider==='claude'?['"type":"user"','"type":"assistant"','"type":"attachment"','tool_result','"type":"custom-title"','"type":"ai-title"']:undefined
+  if(s.size>state.offset)for await(const data of createReadStream(path,{start:state.offset,end:s.size-1,highWaterMark:CHUNK})){
     const chunk=data as Buffer;let from=0,end:number
     while((end=chunk.indexOf(10,from))>=0){
       const part=chunk.subarray(from,end);const line=pending.length?Buffer.concat([...pending,part],pendingSize+part.length):part

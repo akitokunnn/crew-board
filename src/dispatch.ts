@@ -19,6 +19,7 @@ type LogState={completed:boolean;failed?:boolean;tokens?:number;progress?:string
 type CustomExec={key:string;runs:Invocation[];foreground:boolean;at:number}
 type Transcript=Cursor&{cwd?:string;calls:Map<string,Run[]>;sessionId:string;provider:Provider;usage:Parsed;custom:Map<string,CustomExec>;executed:Map<string,number>}
 const MAX_LOG=64*1024*1024
+const SCANS=4
 const absolute=(p:string|undefined,cwd?:string)=>{
   if(!p)return
   // Git Bash 的 /c/foo 与 Windows C:/foo 是同一个实际路径。
@@ -177,9 +178,12 @@ function applyExecution(runs:Run[],isForeground:boolean,output:string,at:number,
 const ended=(runs:Run[]|undefined,at:number)=>{for(const r of runs??[])if(r.completedAt===undefined&&!r.detached)r.endedAt=at}
 // 脱离 shell 启动的派活比 shell 活得久，shell 结束不代表它结束。
 const detaches=(tool:string,cmd:string)=>/\b(nohup|setsid|start-process|start-job)\b/i.test(cmd)||/^bash$/i.test(tool)&&/(?<![&>|])&(?![&>])/.test(withoutTextBodies(cmd))
-function ingest(state:Transcript,line:string,now:number){
-  if(!/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|task-notification|session_meta|turn_context/.test(line))return
-  let j:any;try{j=JSON.parse(line)}catch{return}
+const RELEVANT=/run_(codex|claude|gemini)\.py|function_call_output|custom_tool_call_output|CommandExecution|tool_result|task-notification|session_meta|turn_context/
+// Codex 会话里还没有派活时，工具输出没有可结算的对象，不必解析。
+const CODEX_START=/run_(codex|claude|gemini)\.py|session_meta|turn_context/
+function ingest(state:Transcript,line:string,now:number,parse:()=>any){
+  if(!RELEVANT.test(line)||state.provider==='codex'&&!state.calls.size&&!state.custom.size&&!CODEX_START.test(line))return
+  let j:any;try{j=parse()}catch{return}
   const at=Date.parse(j.timestamp??'');if(!Number.isFinite(at))return
   const addParsed=(id:string,invocations:Invocation[],key:string,startedAt=at)=>{
     if(!id||now-startedAt>=DAY||state.calls.has(id))return
@@ -243,7 +247,7 @@ function ingest(state:Transcript,line:string,now:number){
 // 仅重读新增的完整 JSONL 行；最后一条未写完的保留偏移，下次继续。
 export async function scanTranscript(path:string,provider:Provider,now:number,old?:Transcript,fileStat?:FileStat):Promise<Transcript> {
   const s=fileStat??await stat(path);const state:Transcript=old&&s.size>=old.offset?old:{offset:0,mtime:0,calls:new Map(),sessionId:basename(path,'.jsonl'),provider,usage:createUsageState(/[/\\]subagents[/\\]/.test(path)),custom:new Map(),executed:new Map()}
-  await readNewLines(path,state,s,line=>{ingest(state,line,now);ingestUsage(state.usage,line,provider)},provider)
+  await readNewLines(path,state,s,line=>{let j:any;const parse=()=>j??=JSON.parse(line);ingest(state,line,now,parse);ingestUsage(state.usage,line,provider,parse)},provider)
   for(const [id,runs] of state.calls){const keep=runs.filter(r=>now-r.startedAt<DAY);if(keep.length)state.calls.set(id,keep);else state.calls.delete(id)}
   for(const [id,c] of state.custom)if(now-c.at>=DAY)state.custom.delete(id)
   for(const [cmd,at] of state.executed)if(now-at>=DAY)state.executed.delete(cmd)
@@ -310,9 +314,12 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
   return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>{
     await restore(store)
     const seen=new Set<string>(),runs:Run[]=[]
-    for(const {path,provider,stat:s} of await catalog.recent(now,hints)){
-      try{seen.add(path);const state=await scanTranscript(path,provider,now,transcripts.get(path),s);transcripts.set(path,state);for(const list of state.calls.values())runs.push(...list.filter(r=>now-r.startedAt<DAY))}catch{/* 本机记录被删除/轮替 */}
-    }
+    const files=await catalog.recent(now,hints),states:(Transcript|undefined)[]=[];let next=0
+    // 几份会话同时读，一份在等磁盘时另一份在解析；结果仍按目录顺序合并。
+    await Promise.all(Array.from({length:SCANS},async()=>{
+      while(next<files.length){const i=next++,{path,provider,stat:s}=files[i];seen.add(path);states[i]=await scanTranscript(path,provider,now,transcripts.get(path),s).catch(()=>undefined/* 本机记录被删除/轮替 */)}
+    }))
+    files.forEach(({path},i)=>{const state=states[i];if(state){transcripts.set(path,state);for(const list of state.calls.values())runs.push(...list.filter(r=>now-r.startedAt<DAY))}})
     for(const path of transcripts.keys())if(!seen.has(path))transcripts.delete(path)
     const unique=new Map<string,Run>(),latest=new Map<string,Run>(),key=(path:string)=>process.platform==='win32'?path.toLowerCase():path
     for(const r of runs){const old=unique.get(r.identity);if(!old||old.completedAt===undefined&&r.completedAt!==undefined)unique.set(r.identity,r)}
