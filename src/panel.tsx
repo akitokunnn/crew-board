@@ -1,6 +1,6 @@
 import { Progress, Skeleton, Spinner, Badge, Callout, List, ListItem, Separator, env, atom, Box, Button, IconButton, Collapsible, Heading, plugin, read, Row, Select, set, shell, Stack, storage, Text, type PanelContext } from 'orca'
-import { EMPTY, counts, longAway, running, mainWorking, workingTotal, type Behind, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
-import { warGroups, type WarGroup } from './war'
+import { EMPTY, counts, longAway, recall, running, mainWorking, workingTotal, type Behind, type BoardRow, type HostMode, type HostView, type MainSession, type Snapshot, type Subagent, type War } from './protocol'
+import { unsettledCount, warGroups, type WarGroup } from './war'
 import { HISTORY_KEY, dateLabel, dayStart, finishedItems, historyInView, inPeriod, rowKey } from './history'
 import { ALL_SNAPSHOT_KEY, SNAPSHOT_KEY } from './cache-key'
 import { language, t, generatedText } from './i18n'
@@ -59,7 +59,7 @@ export function setup(ctx:PanelContext){
   const accept=(data:Snapshot)=>{if(ctx.signal.aborted)return;const old=read(snapshot);if(data.updatedAt===null&&old.updatedAt!==null)return;if(data.updatedAt!==null&&(old.updatedAt??0)>data.updatedAt)return;updateClock(Math.max(Date.now(),data.updatedAt??0));trackRead(data);set(snapshot,data)}
   ctx.subscriptions.push(plugin.on('board.changed',accept))
   // 首屏直接读已经保存的完整快照，不经 worker 的长扫描队列。
-  if(read(snapshot).updatedAt===null)void storage.get(ALL_SNAPSHOT_KEY).then(value=>value??storage.get(SNAPSHOT_KEY)).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...value as Snapshot,fromCache:true,enriching:true})},()=>{})
+  if(read(snapshot).updatedAt===null)void storage.get(ALL_SNAPSHOT_KEY).then(value=>value??storage.get(SNAPSHOT_KEY)).then(value=>{if(value&&read(snapshot).updatedAt===null)accept({...recall(value as Snapshot),fromCache:true,enriching:true})},()=>{})
   void plugin.request('board.get',undefined,{signal:ctx.signal,timeoutMs:10000}).then(accept,e=>{if(read(snapshot).updatedAt===null)accept({...EMPTY,error:String(e)})})
 }
 async function openRow(row:BoardRow){
@@ -224,7 +224,7 @@ function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
   const members=group.war?group.rows.filter(r=>!r.lead):[]
-  const ended=members.filter(r=>!running(r)).length
+  const ended=members.filter(r=>!running(r)).length,total=members.length+unsettledCount(group.rows)
   const toggle=()=>toggleCollapsed(group.key,open)
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
@@ -233,7 +233,7 @@ function GroupView({group}:{group:Group}){
       </ListItem></List>
     </Box>
     {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
-      {members.length>=2&&<Progress label={`${tr('已结束')} ${ended} / ${members.length}`} value={100*ended/members.length}/>}
+      {total>=2&&<Progress label={`${tr('已结束')} ${ended} / ${total}`} value={100*ended/total}/>}
       {open&&group.lead&&<Text muted size="xs" truncate>{`${tr('领头：')}${group.lead.title}${group.lead.running?` · ${tr('在干')}`:group.lead.status==='idle'?` · ${tr('空闲')}`:group.lead.status==='waiting-person'?` · ${tr('等你回复')}`:''}`}</Text>}</Box>}
     {open&&group.rows.length>0&&<Box direction="row" align="stretch" paddingX="sm" gap="xs" paddingY={group.war?'xs':'none'}>
       {!group.war&&<Box width={14} shrink={false} align="center"><Box width={2} grow background="neutral"/></Box>}
@@ -268,8 +268,8 @@ const quiet=(b:Behind)=>!b.offline||longAway(b.at,read(clock))
 function behindText(b:Behind){
   const age=ago(b)
   if(b.slow&&!age)return tr('{} 响应很慢，部分数据还没读到').replace('{}',b.name)
-  if(!age)return tr('{} 连不上，还没有读到过它的数据，恢复后自动更新').replace('{}',b.name)
-  return tr(b.offline&&quiet(b)?'{} 已离线 {}，恢复后自动更新':b.slow?'{} 响应很慢，部分数据是 {}前的':b.offline?'{} 连不上，显示的是 {}前的数据，恢复后自动更新':'{} 读取较慢，先显示 {}前的数据').replace('{}',b.name).replace('{}',age)
+  if(!age)return tr('{} 目前连不上，还没有读到过它的数据，恢复后自动更新').replace('{}',b.name)
+  return tr(b.slow?'{} 响应很慢，部分数据是 {}前的':b.offline?'{} 目前连不上，上次读到数据是 {}前，恢复后自动更新':'{} 正在读取，上次读到数据是 {}前').replace('{}',b.name).replace('{}',age)
 }
 function MachineView({machine,behind}:{machine:Machine;behind?:Behind}){
   const age=behind&&!behind.slow?ago(behind):undefined

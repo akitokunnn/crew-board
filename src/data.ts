@@ -25,10 +25,10 @@ export type History = { state?:string; entries?:{ kind:string; name?:string; sta
 export type OpenTarget = 'terminal' | 'worker' | 'workspace'
 /** missed：配对主机这一轮没等到回应的部分（名字见 missed.ts），由 hosts 用上次的补上，合成一条提示。 */
 /** unreachable：bot list 报的不可达主机名（配对时存的名字），由 hosts 写成警告，已单独提示连不上的不重复写。 */
-export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];unreachable?:string[];missed?:string[];behind?:Behind[];observedAt:number;sessions?:MainSession[]}
+export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];unreachable?:string[];missed?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；offline：已确认连不上的主机名，不为它们反复重读 bot 列表。 */
-export type LoadOptions={core?:boolean;fresh?:boolean;offline?:string[];late?:(result:SourceResult)=>Promise<void>}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读。 */
+export type LoadOptions={core?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -178,7 +178,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
     async load(orca,onCore,options) {
       await restore(orca)
       // 有 bot 主机不可达时每轮都完整重读，主机恢复后下一轮就去掉警告、补上它的数据。
-      const missing=()=>botCache?.unreachable?.some(u=>!options?.offline?.includes(u.name??''))
+      const missing=()=>botCache?.unreachable?.some(u=>!options?.covered?.includes(u.name??''))
       if(options?.core===false&&lastCore&&!missing())return {rows:await readLocal(orca,lastCore.rows),warnings:lastCore.warnings,limits:lastCore.limits,unreachable:lastCore.unreachable,observedAt:lastCore.observedAt,sessions:lastCore.sessions}
       const now=clock(),warnings:string[]=[],limits:string[]=[],unreachable:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
       let guardBudget=3,partial=false

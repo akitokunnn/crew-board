@@ -18,6 +18,11 @@ export function inputTitle(text:string):string|undefined{
   const title=war?`${war.name} · ${head}`:head
   return title.length<=TITLE_LIMIT?title:title.slice(0,TITLE_LIMIT-1)+'…'
 }
+// 撤下的未结束成员里，还没见到结束的有几个。
+export const unsettledCount=(rows:BoardRow[])=>{
+  const ended=new Set(rows.filter(r=>!running(r)).map(r=>r.id))
+  return new Set(rows.flatMap(r=>r.unsettled??[]).filter(id=>!ended.has(id))).size
+}
 export type WarGroup={war:War;rows:BoardRow[];active:boolean}
 // 领头排第一；war 里还有没完成的成员（或只有领头、尚未派人）就算进行中。
 export function warGroups(rows:BoardRow[]):WarGroup[]{
@@ -25,6 +30,6 @@ export function warGroups(rows:BoardRow[]):WarGroup[]{
   for(const row of rows)if(row.war){const g=groups.get(row.war.id)??{war:row.war,rows:[],active:false};g.rows.push(row);groups.set(row.war.id,g)}
   return [...groups.values()].map(g=>{
     const members=g.rows.filter(r=>!r.lead),rows=[...g.rows.filter(r=>r.lead),...members]
-    return {...g,rows,active:!members.length||members.some(running)}
+    return {...g,rows,active:!members.length||members.some(running)||unsettledCount(rows)>0}
   })
 }

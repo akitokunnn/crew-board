@@ -15,7 +15,7 @@ type Fail = (cmd: string) => Error | undefined
 
 // 一台真走 createSource 的配对主机：一个 bot、一条在干的派活、一个在跑的主会话。fail 决定每条命令怎么失败。
 function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean }) {
-  const calls: string[] = [], logs: string[] = [], storage = new Map<string, unknown>(), localOffline: (string[] | undefined)[] = []
+  const calls: string[] = [], logs: string[] = [], storage = new Map<string, unknown>(), localCovered: (string[] | undefined)[] = []
   let active = 0
   const peak = { now: 0 }
   const readCli = (async (...args: string[]) => {
@@ -40,7 +40,7 @@ function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean
     return {}
   }
   const local: Source = {
-    load: async (_o, _c, options) => { localOffline.push(options?.offline); return { rows: [localRow], warnings: [], unreachable: state.botsUnreachable, observedAt: Date.now() } },
+    load: async (_o, _c, options) => { localCovered.push(options?.covered); return { rows: [localRow], warnings: [], unreachable: state.botsUnreachable, observedAt: Date.now() } },
     open: async () => 'terminal', openPanel: async () => {}
   }
   const orca = { storage: { get: async (k: string) => storage.get(k) ?? null, set: async (k: string, v: unknown) => { storage.set(k, v) } }, host: { call: async () => ({ workspaces: [] }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
@@ -48,7 +48,7 @@ function studio(state: { fail: Fail; botsUnreachable?: string[]; child?: boolean
   source.setMode('all')
   // 取走到现在为止跑过的命令。
   const taken = () => calls.splice(0)
-  return { source, orca, taken, logs, storage, localOffline, peak }
+  return { source, orca, taken, logs, storage, localCovered, peak }
 }
 async function later(ms: number, run: () => Promise<void>) {
   const now = Date.now
@@ -59,7 +59,7 @@ const CHILD = 'subagent:home:c'
 const statuses = (rows: BoardRow[]) => rows.map(r => [r.id, r.status, r.seen])
 
 test('掉线：行和主会话留着但只当上次看到，整台只有一条提示，之后只探测、按间隔退避；恢复后自动补全', async () => {
-  const state: Parameters<typeof studio>[0] = { fail: () => undefined }, { source, orca, taken, logs, localOffline } = studio(state)
+  const state: Parameters<typeof studio>[0] = { fail: () => undefined }, { source, orca, taken, logs, localCovered } = studio(state)
   const live = await source.load(orca)
   assert.deepEqual(statuses(live.rows), [['local', 'working', undefined], ['d', 'working', undefined]])
   assert.deepEqual(live.behind, [])
@@ -78,7 +78,7 @@ test('掉线：行和主会话留着但只当上次看到，整台只有一条�
 
   await source.load(orca)
   assert.deepEqual(taken(), [], '间隔没到，一条命令都不跑')
-  assert.deepEqual(localOffline.at(-1), ['192.0.2.7'])
+  assert.deepEqual(localCovered.at(-1), ['192.0.2.7'])
   await later(11000, async () => { await source.load(orca) })
   assert.deepEqual(taken(), ['host name'])
   await later(25000, async () => { await source.load(orca) })

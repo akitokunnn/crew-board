@@ -12,7 +12,7 @@ test('只补没读到的那个 bot；上次是别的 bot 或已读到的行不�
   const last = result([row('a'), row('b', { bot: 'B' }), row('done', { status: 'done', completedAt: now })])
   assert.deepEqual(fillMissed(result([]), last, missed('work:A')).rows.map(r => [r.id, r.status]), [['a', 'last-seen'], ['done', 'done']])
   assert.deepEqual(fillMissed(result([]), last, missed('bots')).rows, [])
-  assert.deepEqual(fillMissed(result([]), last, new Map([['work:A', now - 4 * 3600000]])).rows, [], '太久以前的不再沿用')
+  assert.deepEqual(fillMissed(result([]), last, new Map([['work:A', now - 4 * 3600000]])).rows.map(r => r.id), ['done'], '太久以前的撤下，已完成的留着')
 })
 test('会话状态没读到：之前在等你或空闲的不改写成在干', () => {
   const last = result([row('w', { status: 'waiting-person' }), row('i', { status: 'idle' }), row('r')])

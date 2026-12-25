@@ -193,7 +193,7 @@ test('bot 列表：有主机不可达时给出主机名并每轮重读，恢复�
   const reader=(async(...args:string[])=>args.join(' ')==='bot list'?(state.calls.push(args),{bots:[{id:'b',name:'Bot'}],unreachable}):read(...args)) as typeof cli
   const source=createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca(),bots=()=>state.calls.filter(a=>a.join(' ')==='bot list').length
   assert.deepEqual((await source.load(orca)).unreachable,['test-node'])
-  await source.load(orca,undefined,{core:false,offline:['test-node']})
+  await source.load(orca,undefined,{core:false,covered:['test-node']})
   assert.equal(bots(),1,'已单独提示连不上的主机，不为它每轮完整重读')
   unreachable=[]
   assert.deepEqual((await source.load(orca,undefined,{core:false})).unreachable,[],'只补本机会话的一轮也要重读')
@@ -347,7 +347,8 @@ test('远程行不会被本机同名终端事件改成等待',async()=>{
   try{
     await readySnapshot(()=>w.request('board.get'))
     await w.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',terminalId:'t1',state:'waiting',receivedAt:Date.now()})
-    assert.equal((await w.request('board.get')).rows[0].status,'working')
+    const row=(await w.request('board.get')).rows[0]
+    assert.deepEqual([row.status,row.seen],['last-seen','working'])
   }finally{await w.deactivate()}
 })
 
