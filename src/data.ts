@@ -273,26 +273,22 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const owner=sessionChat(item?.chat)?item.chat.id:w.source?.title?chatByTitle.get(w.source.title)??undefined:undefined
         return owner?{...row,owner}:row
       }
-      // 只给有进行中派活的空闲主会话留标题，不把所有已停的历史聊天列进来。
+      // 空闲的也给，显示哪些由 worker.ts 定：它再开始干时，不用重读就能列出来。
       const mainSessions=async(rows:BoardRow[]):Promise<MainSession[]>=>{
         const dispatched=new Set(rows.flatMap(r=>[r.sessionId,r.paneKey]).filter(Boolean))
-        const owners=new Set(rows.filter(running).map(r=>r.owner))
-        let live=agents.filter(a=>{
-          if(dispatched.has(a.orcaSessionId)||a.paneKey&&dispatched.has(a.paneKey))return false
-          return a.state==='working'||isWaiting(a.state)||((a.state==='done'||a.state==='idle')&&owners.has(a.orcaSessionId))
-        })
-        if(!live.length)return []
+        const owners=new Set(rows.filter(running).map(r=>r.owner)),idle=(a:Agent)=>a.state==='done'||a.state==='idle'
+        let live=agents.filter(a=>!dispatched.has(a.orcaSessionId)&&!(a.paneKey&&dispatched.has(a.paneKey))&&(a.state==='working'||isWaiting(a.state)||idle(a)))
+        if(live.every(a=>idle(a)&&!owners.has(a.orcaSessionId)))return live.map(session)
         const busy=new Set((await activeWorkers()).map(w=>w.resource?.endpointIncarnation??'').filter(x=>x.startsWith('structured:')).map(x=>x.slice(11)))
         live=live.filter(a=>!busy.has(a.orcaSessionId))
         // 有派活还认不出是哪个会话时，没见过的会话可能就是它，先不当主会话列。
         if(contexts.some(c=>c.candidates.some(w=>!isSettled(w.state)&&!details.has(w.dispatchId)&&!current(w).sessionId)))live=live.filter(a=>listed.has(a.orcaSessionId)||chatTitles.has(a.orcaSessionId))
         for(const a of live)listed.add(a.orcaSessionId)
-        return live.map(a=>{
-          const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')
-          const session:MainSession={id:a.orcaSessionId,title,paneKey:a.paneKey,...known&&{bot:known.bot}}
-          if(a.state!=='working')session.status=isWaiting(a.state)?'waiting-person':'idle'
-          return session
-        })
+        return live.map(session)
+      }
+      const session=(a:Agent):MainSession=>{
+        const known=chatTitles.get(a.orcaSessionId),title=known?.title||a.title||a.workspace||t('未命名会话')
+        return {id:a.orcaSessionId,title,paneKey:a.paneKey,...known&&{bot:known.bot},...a.state!=='working'&&{status:isWaiting(a.state)?'waiting-person' as const:'idle' as const}}
       }
       const inWar=(row:BoardRow,war?:War|null)=>war?{...row,war}:row
       const withReport=(row:BoardRow)=>{const path=local&&row.status==='done'?reports.get(row.id):undefined;return path&&existsSync(path)?{...row,reportPath:path}:row}
@@ -342,7 +338,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
         const stale=()=>plan!==fill
         // agent list 里 bot 聊天的标题是 bot 名；Home 这类没有事项的聊天，标题要问 bot chats。
         const titles=async()=>{
-          const unknown=(await read()).sessions.filter(s=>!chatTitles.has(s.id)&&!looked.has(s.id))
+          const {rows,sessions}=await read(),owners=new Set(rows.filter(running).map(r=>r.owner))
+          const unknown=sessions.filter(s=>(s.status!=='idle'||owners.has(s.id))&&!chatTitles.has(s.id)&&!looked.has(s.id))
           if(!unknown.length)return
           for(const s of unknown)looked.add(s.id)
           for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`});got=true}catch{/* 标题退回 agent list 的 */}}

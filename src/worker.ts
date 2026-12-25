@@ -43,12 +43,16 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
-      const sessionEvents=new Map<string,{status:MainSession['status'];at:number}>()
+      // 对不上派活行的事件按终端和会话记着：它可能是还没读到的新派活，读到后要用上。
+      const sessionEvents=new Map<string,{state:string|undefined;at:number}>()
+      const eventOf=(...keys:(string|undefined)[])=>keys.flatMap(k=>k&&sessionEvents.get(k)||[]).sort((a,b)=>b.at-a.at)[0]
+      // 包括没显示的空闲会话，它一开始干就能马上列出来。
+      let known:MainSession[]=[]
       const structureOf=(s:Snapshot)=>JSON.stringify([s.rows.map(r=>[r.id,r.status,r.outcome,r.completedAt,r.reportPath,r.title,r.takenOverBy,r.subagents?.map(s=>[s.id,s.status]),r.war?.id,r.lead,r.owner]),s.sessions?.map(s=>[s.host,s.id,s.title,s.status])])
       const restored=(async()=>{
         const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(viewKey()))??await cacheGet<Snapshot>(orca.storage,SNAPSHOT_KEY)
         void history.remember(cached?.rows.filter(r=>!running(r))??[])
-        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
+        if(cached?.updatedAt){raw=visibleRows(cached.rows,Date.now(),false);known=cached.sessions??[];snapshot={...cached,rows:raw,fromCache:true,enriching:true};saved={structure:structureOf(cached),full:JSON.stringify([cached.rows,cached.sessions]),at:Date.now()}}
       })()
       void source.prepare?.(orca).catch(()=>{})
       // 内容没变不推送、不改状态栏；面板里的时长由面板自己的分钟时钟重算。
@@ -73,14 +77,20 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       }
       function setRows(rows:BoardRow[],observedAt:number){
         for(const [id,o] of overrides)if(o.at<=observedAt)overrides.delete(id)
-        raw=visibleRows(rows.map(r=>{const o=!r.host&&overrides.get(r.id);return o&&r.status!=='done'?{...r,status:o.status,activityAt:undefined,at:o.at,since:o.at}:r}),observedAt)
+        raw=visibleRows(rows.map(r=>{
+          if(r.host||r.status==='done')return r
+          const e=eventOf(r.paneKey,r.sessionId),o=overrides.get(r.id)??(e&&e.at>observedAt?{status:activeStatus(e.state,false,r.status==='waiting-coordinator'&&e.state==='done'),at:e.at}:undefined)
+          return o?{...r,status:o.status,activityAt:undefined,at:o.at,since:o.at}:r
+        }),observedAt)
       }
       function setSessions(sessions:MainSession[]|undefined,observedAt:number){
         for(const [id,event] of sessionEvents)if(event.at<=observedAt)sessionEvents.delete(id)
-        return sessions?.map(s=>{
-          const event=!s.host&&sessionEvents.get(s.id)
-          return event?{...s,status:event.status}:s
-        }).filter(s=>s.status!=='idle'||raw.some(r=>r.host===s.host&&r.owner===s.id&&running(r)))
+        if(!sessions)return
+        known=sessions.map(s=>{
+          const event=s.host?undefined:eventOf(s.paneKey,s.id)
+          return event?{...s,status:event.state==='working'?'working':event.state==='done'?'idle':'waiting-person'}:s
+        })
+        return known.filter(s=>s.status!=='idle'||raw.some(r=>r.host===s.host&&r.owner===s.id&&running(r)))
       }
       // 同一台主机只跑一轮，期间再要刷新就排一轮；换了主机不等旧主机那轮读完。
       const refresh=(core:boolean):Promise<void>=>{
@@ -99,7 +109,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
               // 全部主机模式下慢主机晚到：只换远程部分，本机行和主会话保留文件事件之后的最新状态。
               if(stopped||epoch!==revision||at!==viewKey())return
               setRows([...raw.filter(r=>!r.host),...result.rows.filter(r=>r.host)],result.observedAt)
-              snapshot={...snapshot,sessions:[...snapshot.sessions?.filter(s=>!s.host)??[],...result.sessions?.filter(s=>s.host)??[]],warnings:result.warnings,updatedAt:Date.now()}
+              snapshot={...snapshot,sessions:setSessions([...known.filter(s=>!s.host),...result.sessions?.filter(s=>s.host)??[]],0),warnings:result.warnings,updatedAt:Date.now()}
               await publish(snapshot.error);if(!stopped&&epoch===revision&&at===viewKey())await save()
             }})
             if(stopped||epoch!==revision||at!==viewKey())return
@@ -182,7 +192,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       // 换了要看的主机：旧主机的行立即撤下，换成新主机上次的快照（没有就清空），再读新主机。
       // updatedAt 取现在：面板只收比手上新的推送。
       const switchHost=async()=>{
-        const key=viewKey(),before=raw,beforeSessions=snapshot.sessions;raw=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
+        const key=viewKey(),before=raw,beforeSessions=snapshot.sessions;raw=[];known=[];overrides.clear();sessionEvents.clear();saved={structure:'',full:'',at:0}
         const epoch=++revision;pending=undefined;again=undefined
         const cached=await cacheGet<Snapshot>(orca.storage,snapshotKey(key))
         if(stopped||key!==viewKey()||revision!==epoch)return
@@ -191,6 +201,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         // 首次切到全部主机还没有快照：手上的行本来就在范围内，先留着，不然要空白到本机冷扫描读完。
         else if(key==='all')raw=before
         snapshot={rows:raw,sessions:cached?.sessions??(key==='all'?beforeSessions:undefined),warnings:cached?.warnings??[],fromCache:!blank,enriching:true,updatedAt:Date.now()}
+        known=snapshot.sessions??[]
         await publish();void refresh(true)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
@@ -203,13 +214,12 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const state=ownState(e.state,e.mainAgent?.state)
         const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)))
         if(!row){
-          // 不是已知派活：主会话停下时只保留仍有派活的组；新开始干的会话要重读才知道是不是 worker。
+          // 不是已知派活：主会话停下时只保留仍有派活的组；没见过的会话开始干，要重读才知道是不是 worker。
           if(viewKey()&&viewKey()!=='all')return
-          const session=snapshot.sessions?.find(s=>!s.host&&((e.paneKey&&s.paneKey===e.paneKey)||(e.sessionId&&s.id===e.sessionId)))
+          for(const key of [e.paneKey,e.sessionId])if(key)sessionEvents.set(key,{state,at:e.receivedAt})
+          const session=known.find(s=>!s.host&&((e.paneKey&&s.paneKey===e.paneKey)||(e.sessionId&&s.id===e.sessionId)))
           if(session){
-            const status=state==='working'?'working':state==='done'?'idle':'waiting-person'
-            sessionEvents.set(session.id,{status,at:e.receivedAt})
-            snapshot={...snapshot,sessions:setSessions(snapshot.sessions,0)}
+            snapshot={...snapshot,sessions:setSessions(known,0)}
             await publish(snapshot.error)
           }
           // 离上次读 Orca 至少 recheckMs 才重读，worker 和普通终端的事件不会把 CLI 刷爆。

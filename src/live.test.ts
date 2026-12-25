@@ -112,3 +112,24 @@ test('只重读本机会话时，不拿旧的活动时间判卡住；已判卡�
     assert.deepEqual(await status(),{busy:'working',quiet:'stuck',new:'working'})
   }finally{await w.deactivate();await rm(home,{recursive:true,force:true})}
 })
+test('读列表的途中会话停下或开始干，读完后按最新的算；没显示的空闲主会话开始干马上列出',async()=>{
+  const now=Date.now(),event=(id:string,state:'working'|'done',at:number)=>({workspaceId:null,paneKey:`p-${id}`,state,receivedAt:at})
+  const row=(id:string,status:'working'|'idle'|'waiting-coordinator')=>({...fixture.rows[2],report:undefined,id,sessionId:id,paneKey:`p-${id}`,status,startedAt:now-60000,progressAt:now-60000,activityAt:undefined})
+  const session=(id:string,status?:'idle')=>({id,title:id,paneKey:`p-${id}`,...status&&{status}})
+  let release:()=>void=()=>{},gate:Promise<void>=Promise.resolve(),rows=[row('old','working')],sessions=[session('main'),session('quiet','idle')],loads=0
+  const main=createWorker({load:async()=>{loads++;const observedAt=Date.now(),result={rows,sessions};await gate;return {...result,warnings:[],observedAt}},open:async()=>'terminal',openPanel:async()=>{}},{files:[],localMs:60000,recheckMs:60000})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const board=async()=>{const s=await w.request('board.get');return {rows:Object.fromEntries(s.rows.map(r=>[r.id,r.status])),sessions:s.sessions?.map(s=>[s.id,s.status??'working'])}}
+  try{
+    for(let i=0;i<100&&!(await board()).rows.old;i++)await new Promise(r=>setTimeout(r,10))
+    assert.deepEqual((await board()).sessions,[['main','working']])
+    const before=loads;await w.emit('agent.status.changed',event('quiet','working',Date.now()))
+    assert.deepEqual((await board()).sessions,[['main','working'],['quiet','working']]);assert.equal(loads,before,'不用重读')
+    // 下一轮读列表时三条新派活和 late 会话都在干，读完前它们都停了。
+    gate=new Promise(r=>{release=r});rows=[row('old','working'),row('new','working'),row('asking','waiting-coordinator')];sessions=[session('main'),session('quiet','idle'),session('late')]
+    const refreshed=w.request('board.refresh');await new Promise(r=>setTimeout(r,20))
+    for(const id of ['new','asking','late'])await w.emit('agent.status.changed',event(id,'done',Date.now()+5))
+    release();await refreshed
+    assert.deepEqual(await board(),{rows:{old:'working',new:'idle',asking:'waiting-coordinator'},sessions:[['main','working']]})
+  }finally{release();await w.deactivate()}
+})
