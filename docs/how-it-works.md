@@ -17,6 +17,8 @@
 - **Subagents**: Claude Code's Agent tool and Codex's spawned agents. They are listed under the task that started them, including dispatched Claude Code and Codex runs, or under their chat when that chat is not a dispatched task. Running ones count as working. A Claude Code subagent that was stopped, by you or by its main session, shows as **Stopped** and counts as finished.
 - **Main sessions**: a bot chat (Home or a topic chat) or an agent session you opened yourself. They come from Orca's agent status (`orca agent list`, kept current by `agent.status.changed`); Orca workers are left out (`orca orchestration worker-list`).
 
+Session logs are read only from `~/.claude` and `~/.codex` on this computer. Subagents and tokens of sessions inside WSL, on SSH hosts, or under an extra Codex account added in Orca can be missing.
+
 The session scan still covers the latest 24 hours. Crew saves a local summary of each finished, failed or stopped task it sees, once per host and task. Idle and waiting tasks stay open. History keeps up to 7 calendar days, 200 entries or 192 KiB, whichever comes first. Crew does not rescan older logs to fill gaps after time offline.
 
 Expand **Completed** for today. **This week** groups results by day starting Monday in the viewer’s local time. You can also select any of the previous six dates. At midnight the view returns to today. History keeps report links, paths and titles and flags missing files. For older tasks and full inline reports, see Orca items.
