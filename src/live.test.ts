@@ -133,3 +133,12 @@ test('读列表的途中会话停下或开始干，读完后按最新的算；�
     assert.deepEqual(await board(),{rows:{old:'working',new:'idle',asking:'waiting-coordinator'},sessions:[['main','working']]})
   }finally{release();await w.deactivate()}
 })
+test('在用的 worker 超过一页时接着翻，最早派的也认得出在等协调 AI；第一帧只读一页',async()=>{
+  const {o,source,count}=fake(),ids=Array.from({length:120},(_,i)=>`d${i}`)
+  o.works.b=ids.map((id,i)=>work(id,{idle:i===119}));o.agents=ids.map((_,i)=>chat(`s${i}`,i===119?'done':'working'))
+  o.workers=ids.map((id,i)=>active(id,`s${i}`,i===119?{projection:{attention:{categories:['input']}}}:{}))
+  o.show=()=>new Promise(()=>{});let pages=0
+  const {rows,sessions}=await source.load(orca(),async()=>{pages=count('worker-list')})
+  assert.deepEqual([pages,count('worker-list')],[1,2])
+  assert.equal(rows.find(r=>r.id==='d119')?.status,'waiting-coordinator');assert.deepEqual(sessions,[])
+})

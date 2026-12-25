@@ -244,11 +244,22 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       ])
       // worker-list 的 activity 和 attention 只用本轮结果，不能复用首发时缓存的 worker-show。
       type ActiveWorker={dispatchId:string;agentTerminalHandle?:string;resource?:Worker['resource'];projection?:Worker['projection']&{stage?:{activity?:string};attention?:{categories?:string[]}}}
-      let active:Promise<ActiveWorker[]>|undefined
-      const activeWorkers=()=>active??=readCli<{workers?:ActiveWorker[]}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100').then(r=>r.workers??[],()=>[])
+      let active:Promise<ActiveWorker[]>|undefined,nextPage:string|null|undefined,paged=false
+      const byDispatch=new Map<string,ActiveWorker>()
+      const workerPage=async(cursor?:string)=>{
+        const r=await readCli<{workers?:ActiveWorker[];page?:{nextCursor?:string|null}}>('orchestration','worker-list','--terminal-state','active','--full','--limit','100',...cursor?['--cursor',cursor]:[]).catch(()=>undefined),workers=r?.workers??[]
+        nextPage=r?.page?.nextCursor;for(const w of workers)byDispatch.set(w.dispatchId,w)
+        return workers
+      }
+      // 一页最多 100 个，先给最近派的。第一帧只用第一页，之后才接着翻。
+      const activeWorkers=async()=>{
+        const workers=await (active??=workerPage())
+        while(paged&&nextPage)workers.push(...await workerPage(nextPage))
+        return workers
+      }
       // 还没读到详情的派活，会话、工作区和模型先用 worker-list 的。
       const checkWorkers=contexts.some(c=>c.candidates.some(w=>w.idle||!isSettled(w.state)&&(!local||!details.get(w.dispatchId)?.value)))
-      const byDispatch=new Map(checkWorkers?(await activeWorkers()).map(w=>[w.dispatchId,w]):[])
+      if(checkWorkers)await activeWorkers()
       const panes=activity.take(warnings,!local,new Map(listing.agents.map(a=>[a.orcaSessionId,a.updatedAt??0])))
       const bySession=new Map(panes.filter(p=>p.orcaSessionId).map(p=>[p.orcaSessionId,p]))
       const agents=listing.agents.map(a=>{
@@ -307,6 +318,7 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       const read=async()=>{const rows=await build();return {rows,sessions:await mainSessions(rows)}}
       // 第一帧只依赖 Orca 快速列表；不等本机会话文件。
       if(onCore)await onCore({...await read(),warnings:[...warnings],observedAt:now})
+      paged=true;if(nextPage)await activeWorkers()
       const lookup=async(id:string,settled:boolean,force=false)=>{
         seen.add(id);const old=details.get(id);if(!force&&old?.value)return old.value
         if(!force&&old&&now-old.at<CACHE)return
