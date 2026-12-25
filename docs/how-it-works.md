@@ -21,6 +21,8 @@ The session scan still covers the latest 24 hours. Crew saves a local summary of
 
 Expand **Completed** for today. **This week** groups results by day starting Monday in the viewer’s local time. You can also select any of the previous six dates. At midnight the view returns to today. History keeps report links, paths and titles and flags missing files. For older tasks and full inline reports, see Orca items.
 
+For each bot, only the latest 100 finished tasks and 100 items are checked. When that leaves out something from the last 24 hours, a muted line at the bottom of the expanded **Completed** says so. It does not affect **In progress** and is not shown as a warning.
+
 ## Grouping and order
 
 **In progress** has four levels:
@@ -62,13 +64,22 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 - Crew watches Orca's data files for changes and re-reads Orca shortly after one, instead of polling the CLI all the time. These reads are at least 10 seconds apart, and in **All hosts** each paired computer is read at most about every 25 seconds. A full read runs at least every 3 minutes. The files are looked up under `%APPDATA%/orca` on Windows and `~/Library/Application Support/orca` on macOS; where they are not found, as on Linux, Crew reads Orca every 30 seconds instead.
 - On Windows and macOS it also watches the Claude Code and Codex session folders, so new subagents appear at once. A 30-second scan covers missed or unsupported notifications.
 - The refresh button at the top right re-reads everything in the current view: every host, the bot list, worker states and sessions. After a failed read it retries.
-- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back.
+- While `orca bot list` reports an unreachable bot host, the warning names it and the bot list is re-read every round, so the warning clears on the next refresh once the host is back. When that host already has its own notice (see below), Crew neither repeats the warning nor re-reads for it.
+
+### Machines that are offline
+
+- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A command that times out means the machine is busy, not offline.
+- The panel shows a single notice: which machine is offline and how old its data is. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
+- From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back. The refresh button retries at once.
+- After 3 hours offline, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
+- The log gets one line when a machine goes offline and one when it is back.
+- After a restart, a machine that has not been read yet shows its rows from the last snapshot in the same way.
 
 ## Following hosts
 
 - **All hosts** (the default) shows this machine plus every paired server, and counts their workers and main sessions together, in the status bar too. **Follow current host** shows only the host of the workspace or bot you selected, and the title carries its name. It returns to **All hosts** when Orca restarts.
 - Machines are named by the device name each Orca reports (`orca host name`), not by the address a server was paired under. Only when that cannot be read does Crew use the saved environment name.
-- In **All hosts** every host is read in parallel. The last snapshot shows at once; a host that is slow or offline keeps its previous data with a note and fills in when it answers.
+- In **All hosts** every host is read in parallel. The last snapshot shows at once; a slow host keeps its previous data and fills in when it answers. For one that is offline, see [Machines that are offline](#machines-that-are-offline).
 - A plugin's panel and worker always run on the desktop computer whose Orca window you use, never on the server it is paired with. On a client paired with a server, the client's own Crew runs, not the one installed on the server.
 - Selecting a bot opens its home folder workspace, so selecting a bot and selecting a workspace both fire `workspace.changed`. The worker looks the workspace up in `workspace.list`: a `hostId` of `runtime:<environment id>` is a paired Orca server; `local`, `ssh:…` and null are this machine (SSH workspaces are still run by this Orca).
 - In practice the list a plugin gets holds only this machine's workspaces. When the id is not there, Crew asks each paired server with `orca worktree show --worktree id:<id> --environment <environment id>`, follows the one that has it and remembers the answer. Each switch writes one `[crew] workspace.changed …` line to `orca plugin logs akitokunnn.crew-board`.
