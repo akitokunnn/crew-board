@@ -32,7 +32,7 @@
   </picture>
 </p>
 
-- **Everyone on one screen.** Orca bot workers, Codex, Claude Code and Gemini CLI runs, and the subagents they start.
+- **Everyone on one screen.** Orca bot workers, Claude Code and Codex subagents, and the Codex, Claude Code and Gemini CLI runs started with [Crew-Workflow](https://github.com/akitokunnn/Crew-Workflow). CLI runs you start by hand in a plain terminal are not recognised.
 - **Trouble comes first.** Agents that are stuck or waiting for you are highlighted and listed first.
 - **All your machines.** See this computer and every paired Orca server together by default.
 - **The details that matter.** Model, reasoning effort, running time, tokens and latest progress on each row. Click a title to jump to the agent, or **Report** to read what it delivered.
