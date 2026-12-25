@@ -1,5 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { later } from './studio'
 import { createHostsSource, hostOfWorkspace } from './hosts'
 import { createWorker } from './worker'
 import type { Source } from './data'
@@ -339,4 +340,19 @@ test('启动时看全部主机：先显示它上次的快照；还没读到配�
     } finally { await worker.deactivate() }
   }
   release()
+})
+test('配对列表十分钟内只读一次；手动刷新立即重读；读失败的下一轮再读', async () => {
+  let lists = 0, fails = true
+  const read = (async (...args: string[]) => {
+    if (args[0] !== 'environment') return {}
+    lists++; if (fails) throw new Error('busy')
+    return { environments: [] }
+  }) as typeof cli
+  const source = createHostsSource(() => ({ load: async () => ({ rows: [], warnings: [], observedAt: Date.now() }), open: async () => 'terminal', openPanel: async () => {} }), read, 'Laptop')
+  const orca = { storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi
+  source.setMode('all')
+  await source.load(orca); fails = false; await source.load(orca); assert.equal(lists, 2)
+  await source.load(orca); await source.load(orca, undefined, { core: false }); assert.equal(lists, 2)
+  await source.load(orca, undefined, { fresh: true }); assert.equal(lists, 3)
+  await later(10 * 60000 + 1, async () => { await source.load(orca) }); assert.equal(lists, 4)
 })

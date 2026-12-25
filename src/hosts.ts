@@ -23,6 +23,8 @@ export const remoteSource = (environment: string, read: typeof cli) => createSou
 const GRACE = 500
 // 全部模式下配对主机至少隔这么久才重读（手动刷新除外）：本机数据一变就会来一轮，不能每次都把别的电脑也查一遍。
 const REMOTE_GAP = 25000
+// 配对列表很少变，和 bot 列表一样最多用这么久；手动刷新立即重读。
+const PAIRED_FOR = 10 * 60000
 // 焦点工作区没找到、又有主机没回应时，隔这么久再找一次。
 const REFOCUS_GAP = 60000
 
@@ -38,12 +40,12 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   const local = () => localSource ??= make(LOCAL, readCli)
   // 配对主机上的工作区 ID 不会变，查到一次就记住，焦点工作区开关终端时不再重复问。
   const remoteOf = new Map<string, string>()
-  let asked = 0, listed = 0
+  let asked = 0, listed = 0, listedAt = 0
   // 读成功才知道谁解除了配对：它的数据、记住的工作区一起作废。
   const environments = async () => {
     const turn = ++asked, { environments } = await readCli<{ environments: { id: string; name: string }[] }>('environment', 'list')
     if (turn < listed) return
-    listed = turn
+    listed = turn; listedAt = Date.now()
     const paired = names = new Map(environments.map(e => [e.id, e.name]))
     remotes.keepOnly(paired)
     for (const [id, environment] of remoteOf) if (!paired.has(environment)) remoteOf.delete(id)
@@ -89,7 +91,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   const late = new Map<string, { run: Promise<void>; key: string; push: () => Promise<void> | undefined }>()
   const load = async (orca: OrcaWorkerApi, onCore: ((data: SourceResult) => Promise<void>) | undefined, options: LoadOptions | undefined) => {
     const warnings: string[] = [], all = mode === 'all', key = viewKey()
-    if (all) await environments().catch(async () => { warnings.push(t('配对主机列表暂不可读')); names ??= await remotes.savedNames(orca) })
+    if (all && (options?.fresh || Date.now() - listedAt >= PAIRED_FOR)) await environments().catch(async () => { warnings.push(t('配对主机列表暂不可读')); names ??= await remotes.savedNames(orca) })
     const paired = all ? [...names!.keys()] : current === LOCAL ? [] : [current]
     await Promise.all(paired.map(e => remotes.seed(orca, e)))
     const done = new Set<string>(), runs = new Map(paired.map(e => [e, remotes.read(orca, e, !!options?.fresh, all ? remoteGapMs : 0)]))
