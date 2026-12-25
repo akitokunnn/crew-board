@@ -70,7 +70,7 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 
 ### Machines that are offline
 
-- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A round in which no command gets a reply is shown the same way. When only some commands time out, see [Machines that respond slowly](#machines-that-respond-slowly).
+- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A round in which no command gets a reply, followed by a probe without one, is shown the same way. If the probe does get a reply, see [Machines that respond slowly](#machines-that-respond-slowly).
 - The panel shows a single notice: which machine is offline and when its data was last updated. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
 - From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back; the notice and the old rows stay until new data has actually been read. The refresh button retries at once, or right after a probe that is already running.
 - Once its data is 3 hours old, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. A War Room that loses members this way does not count as completed until they are seen to end. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
@@ -81,10 +81,11 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 
 ### Machines that respond slowly
 
-- When only some commands to a paired machine get no reply in a round, one muted line says so: "X is responding slowly; some data is from N ago". There is no warning per command. What was read updates as usual. What was not keeps its previous data: unfinished rows read **Last seen: Working**, are left out of the working counts, and are withdrawn after 3 hours. The status bar shows `*`.
-- Crew then sends that machine one command at a time and waits 1 minute before reading it again, or 2 minutes from the second such round on. If nothing has replied after 4 commands, the rest of that round is skipped.
-- One round in which everything replies restores the normal pace. The refresh button reads at once.
-- An error the machine actually reports, such as a bot that does not exist, still gets its own warning.
+- When any command to a paired machine gets no reply in a round, that round is not used at all. The last complete read stays, and one muted line says so: "X is responding slowly; its data is from N ago". There is no warning per command.
+- Data from a complete read less than 5 minutes ago still shows and counts as current. After that, unfinished rows read **Last seen: Working**, are left out of the working counts, and the status bar shows `*`. After 3 hours they are withdrawn.
+- A machine that has never been read in full shows the part that was read, none of it counted as working.
+- Crew then sends that machine one command at a time and waits up to 60 seconds for each (normally 20 seconds, in parallel). The round stops at the first one without a reply. The next round starts 1 minute after the previous one started, or 2 minutes from the second such round on, and never before the previous one has ended. The normal pace returns once a full read succeeds with every command under 10 seconds. The refresh button reads at once, or right after a round that is already running.
+- An error the machine actually reports, such as a bot that does not exist, gets its own warning, and the rest of the round is used.
 
 ## Following hosts
 

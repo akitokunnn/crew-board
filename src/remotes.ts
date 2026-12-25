@@ -41,10 +41,10 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
 
   // 显示用 Orca 报的设备名（orca host name）：配对时存的环境名常是 IP。查到就记住；查不到用上次快照里的，再退回原名。
   const machines = new Map<string, string>(), savedNames = new Map<string, string>()
-  const ask = async (environment: string, ...on: string[]) => { const r = await patientCli<{ machineName?: string }>('host', 'name', ...on); if (r?.machineName) machines.set(environment, r.machineName) }
+  const ask = async (environment: string, read: typeof cli, ...on: string[]) => { const r = await read<{ machineName?: string }>('host', 'name', ...on); if (r?.machineName) machines.set(environment, r.machineName) }
   const nameOf = (environment: string) => machines.get(environment) ?? savedNames.get(environment) ?? pairedName(environment) ?? environment
   // 有回应时给 undefined，否则给原因。旧版 Orca 没有 host name，也算有回应；探测自己出错不算。
-  const probe = (environment: string) => ask(environment, '--environment', environment).then(() => undefined, (e: unknown) => (e as { code?: unknown })?.code === 'method_not_found' ? undefined : e ?? new Error())
+  const probe = (environment: string) => ask(environment, patientCli, '--environment', environment).then(() => undefined, (e: unknown) => (e as { code?: unknown })?.code === 'method_not_found' ? undefined : e ?? new Error())
 
   const lanes = new Map<string, Promise<unknown>>()
   // 单条命令连不上可能只是机器忙，再探测一次也连不上才算整台掉线。有一条没等到回应，这一轮就不会用了，剩下的不再发。
@@ -114,7 +114,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
     // 什么都没等到：只是慢还是整台没回应，再问一次才知道。
     if (!r.down && !r.ok && r.lost) r.down = await (r.probe ??= probe(environment))
     if (r.down) return offline(r.down)
-    if (!r.lost && !machines.has(environment)) await ask(environment, '--environment', environment).catch(() => {})
+    if (!r.lost && !machines.has(environment)) await ask(environment, patientCli, '--environment', environment).catch(() => {})
 
     const prefix = (text: string) => `${nameOf(environment)} · ${text}`, tag = <T>(row: T) => ({ ...row, host: environment })
     const warnings = result ? [...result.warnings, ...unreachableBots(result.unreachable)] : isNoReply(error) ? [] : [`${t('读取失败')}${t('：')}${message(error)}`]
@@ -134,7 +134,7 @@ export function createRemotes(make: (environment: string, read: typeof cli) => S
   const inflight = new Map<string, { run: Promise<void>; again?: Promise<void> }>()
   return {
     sourceOf, nameOf, seed,
-    learnLocal: (environment: string) => machines.has(environment) ? undefined : ask(environment).catch(() => {}),
+    learnLocal: (environment: string) => machines.has(environment) ? undefined : ask(environment, readCli).catch(() => {}),
     savedNames: async (orca: OrcaWorkerApi) => new Map(Object.entries(namesIn(await stored(orca) ?? { rows: [], updatedAt: null }))),
     /** 解除配对的整份丢掉；它还在跑的那轮只会写到丢掉的记录里。之后重新配对也从头读，不用旧快照。 */
     keepOnly(paired: Map<string, string>) {

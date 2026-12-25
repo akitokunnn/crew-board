@@ -15,7 +15,7 @@ const environments = (async (...args: string[]) => {
 }) as typeof cli
 const workspaces = [{ id: 'local-ws', hostId: 'local' }, { id: 'ssh-ws', hostId: 'ssh:box' }, { id: 'bot-home', hostId: 'local' }, { id: 'bot-home', hostId: 'runtime:env-studio' }]
 const logs: string[] = []
-const orca = { host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
+const orca = { storage: { get: async () => null, set: async () => {} }, host: { call: async () => ({ workspaces }) }, log: (m: string) => logs.push(m) } as unknown as OrcaWorkerApi
 
 test('配对的远程 Orca 认作该主机，本机、SSH 和无主机都算本机', () => {
   assert.equal(hostOfWorkspace('runtime:env%2042'), 'env 42')

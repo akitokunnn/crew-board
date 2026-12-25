@@ -249,7 +249,7 @@ test('很慢的机器：单条放宽到更久、一条一条发，读得全；�
   }) as typeof cli
   const commands = ['bot list', 'agent list', 'worktree ps', 'bot work', 'bot item', 'worker-list']
   const remotes = createRemotes((_e, read) => ({ load: async () => { await Promise.all(commands.map(c => read(c))); return { rows: [remote()], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }), run(20000), run(60000), () => 'Studio')
-  const orca = { log: () => {} } as unknown as OrcaWorkerApi, read = () => { peak = 0; return remotes.read(orca, 'env', false, 0) }
+  const orca = { storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi, read = () => { peak = 0; return remotes.read(orca, 'env', false, 0) }
   Date.now = () => now + clock
   try {
     await read()
@@ -338,7 +338,7 @@ test('几台新机器都慢：先到的一台不会消掉另一台的提示', as
   const gates: Record<string, ReturnType<typeof deferred>> = { b: deferred(), c: deferred() }, late: string[][] = []
   const source = createHostsSource(environment => ({ load: async () => { await gates[environment]?.promise; return { rows: [], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }), (async (...args: string[]) => args[0] === 'environment' ? { environments: [{ id: 'b', name: 'B' }, { id: 'c', name: 'C' }] } : {}) as typeof cli, 'Laptop', 20, 0)
   source.setMode('all')
-  const orca = { log: () => {} } as unknown as OrcaWorkerApi, options = { late: async (r: { warnings: string[] }) => { late.push(r.warnings) } }
+  const orca = { storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi, options = { late: async (r: { warnings: string[] }) => { late.push(r.warnings) } }
   assert.deepEqual((await source.load(orca, undefined, options)).warnings, ['B 读取较慢，稍后补上', 'C 读取较慢，稍后补上'])
   gates.b.resolve(); await until(() => late.length === 1); assert.deepEqual(late[0], ['C 读取较慢，稍后补上'])
   gates.c.resolve(); await until(() => late.length === 2); assert.deepEqual(late[1], [])
