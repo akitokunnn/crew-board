@@ -110,7 +110,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             setRows(result.rows,result.observedAt);snapshot={...snapshot,sessions:setSessions(result.sessions,result.observedAt),updatedAt:Date.now(),...notes(result),fromCache:false,enriching:false}
             // 推送期间可能换了主机，这份结果不能存到新主机名下。
             await publish();if(!stopped&&epoch===revision&&at===viewKey())await save()
-          }catch(e){if(!stopped&&epoch===revision&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(String(e))}}
+          }catch(e){if(!stopped&&epoch===revision&&at===viewKey()){snapshot={...snapshot,enriching:false};await publish(e instanceof Error?e.message:String(e))}}
         })().finally(()=>{
           if(pending?.run!==run)return
           pending=undefined

@@ -19,3 +19,22 @@ console.log(JSON.stringify({ok:false,error:{code,message:'message of '+code}},nu
     assert.ok(crash.message.includes('boom')); assert.equal(isUnreachable(crash), false)
   } finally { delete process.env.ORCA_CLI_COMMAND; await rm(dir, { recursive: true, force: true }) }
 })
+
+test('三个平台都先用 Orca 自带的命令，没有时 Linux 也不退回裸 orca', async () => {
+  const { orcaCommand } = await import('./cli')
+  const cases = [
+    ['win32', join('D:/Apps/orca'), join('D:/Apps/orca/resources/bin/orca.exe'), 'orca'],
+    ['darwin', join('/Applications/Orca.app/Contents/MacOS'), join('/Applications/Orca.app/Contents/Resources/bin/orca'), 'orca'],
+    ['linux', join('/opt/Orca'), join('/opt/Orca/resources/bin/orca-ide'), 'orca-ide']
+  ] as const
+  for (const [platform, dir, bundled, name] of cases) {
+    assert.equal(orcaCommand(platform, dir, path => path === bundled), bundled)
+    assert.equal(orcaCommand(platform, dir, () => false), name)
+  }
+})
+
+test('找不到命令时说清楚该去哪注册', async () => {
+  const { cliOn } = await import('./cli'), { setLanguage } = await import('./i18n')
+  setLanguage('en')
+  await assert.rejects(cliOn(undefined, 20000, 'no-such-orca-command')('bot', 'list'), /Orca CLI not found\. Register it in Orca Settings/)
+})
