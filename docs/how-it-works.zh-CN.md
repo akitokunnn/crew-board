@@ -129,7 +129,7 @@ Crew 以 `trusted-worker` 运行，因为它要读沙箱面板读不到的本机
 | --- | --- |
 | `workspace:read`、`agent:read` | 列出工作区和 agent 活动 |
 | `workspace:write` | 打开工作区、聚焦终端、打开报告文件，只在你点击时用 |
-| `storage:own` | 存自己的快照、历史摘要和读取位置。历史在展开时单独读 |
+| `storage:own` | 存自己的快照、历史摘要、读取位置和面板语言。历史在展开时单独读 |
 
 Crew 不做统计，自己不发网络请求。它不运行派活命令，不改你的文件，也不改 Crew-Workflow 的技能。
 
