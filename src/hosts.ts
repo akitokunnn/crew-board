@@ -1,11 +1,12 @@
 import { hostname } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { cli, cliOn, isUnreachable } from './cli'
+import { cli, cliOn, isNoReply, isUnreachable } from './cli'
 import { CORE_KEY, cacheGet } from './cache'
 import { ALL_SNAPSHOT_KEY } from './cache-key'
 import { createSource, type LoadOptions, type Source, type SourceResult } from './data'
 import { lastSeen, lastSeenSession, longAway, type HostMode, type HostView, type Snapshot } from './protocol'
 import { t } from './i18n'
+import { fillMissed, type Missed } from './missed'
 
 const LOCAL = 'local'
 const message = (e: unknown) => e instanceof Error ? e.message : String(e)
@@ -28,6 +29,10 @@ const REMOTE_GAP = 25000
 const RETRY = [10000, 20000, 30000]
 // 离线很久的（如送修几天）放慢到一分钟一次。
 const LONG_RETRY = 60000
+// 有命令没等到回应的机器，连续一轮、两轮及以上之后隔多久再读；有一轮全部有回应就回到原来的节奏。
+const SLOW_GAP = [60000, 120000]
+// 一条都没回应、已经等空这么多条，这一轮剩下的不再发。
+const GIVE_UP = 4
 
 export function createHostsSource(make = (environment: string, read: typeof cli): Source => environment === LOCAL ? createSource() : remoteSource(environment, read), readCli: typeof cli = cliOn(), localName = hostname(), graceMs = GRACE, remoteGapMs = REMOTE_GAP): HostsSource {
   let focus=0
@@ -68,11 +73,25 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   }
   // 配对主机的 CLI：一轮读到一半确认连不上，剩下的命令立即失败，不再各等一遍。
   const reader = (environment: string): typeof cli => async <T>(...args: string[]) => {
-    const down = offline.get(environment)
-    if (down) throw down.error
-    try { return await readCli<T>(...args, '--environment', environment) }
-    catch (e) { if (isUnreachable(e)) await probe(environment); throw e }
+    const run = async () => {
+      const down = offline.get(environment), count = replies.get(environment)
+      if (down) throw down.error
+      if (count && !count.ok && count.lost >= GIVE_UP) throw count.error
+      try {
+        const result = await readCli<T>(...args, '--environment', environment)
+        if (count) count.ok++
+        return result
+      } catch (e) {
+        if (isUnreachable(e)) await probe(environment)
+        if (count && !offline.has(environment)) { if (isNoReply(e)) { count.lost++; count.error = e } else count.ok++ }
+        throw e
+      }
+    }
+    // 忙的机器一条一条问；点击跳转不排队。
+    return slow.has(environment) && args[0] !== 'terminal' ? queued(`${environment} commands`, run) : run()
   }
+  // replies：这一轮有回应、没回应的命令数。slow：连续几轮有命令没等到回应。
+  const replies = new Map<string, { ok: number; lost: number; error?: unknown }>(), slow = new Map<string, number>()
   // 上次快照里的机器名：启动时就连不上的机器问不到设备名，配对时存的又常是 IP。
   const savedNames = new Map<string, string>()
   const nameOf = (environment: string) => machines.get(environment) ?? savedNames.get(environment) ?? (environment === LOCAL ? localName : names.get(environment) ?? environment)
@@ -101,11 +120,12 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
     try {
       const [result] = await Promise.all([queued(environment, () => sourceOf(environment).load(orca, quick, environment === LOCAL ? { ...options, offline: [...offline.keys()].map(e => names.get(e) ?? e) } : options?.fresh ? { fresh: true } : undefined)), learn(environment)])
       if (environment === LOCAL || offline.has(environment)) return result
+      if (!replies.get(environment)?.ok && replies.get(environment)?.lost) return result
       const warnings = [...result.warnings, ...unreachableBots(result.unreachable)], said = warnings.join(' | ')
       if (said !== warned.get(environment)) { warned.set(environment, said); if (said) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) warnings: ${said}`) }
       return { ...tagged(result), warnings: warnings.map(prefix), limits: result.limits?.map(prefix), unreachable: undefined }
     } catch (e) {
-      if (environment !== LOCAL && !offline.has(environment)) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
+      if (environment !== LOCAL && !offline.has(environment) && !isNoReply(e)) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) read failed: ${e instanceof Error ? e.message : String(e)}`)
       throw e
     }
   }
@@ -117,17 +137,28 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
     const results = list.map(e => latest.get(e)).filter(r => r !== undefined), old = list.filter(e => offline.has(e) || unread.has(e))
     // 本机的 bot list 也会报这台机器不可达，已经单独提示的不再说一遍。
     const bots = results.flatMap(r => r.unreachable ?? []).filter(name => !old.some(e => offline.has(e) && names.get(e) === name))
-    const gone = new Set(old.filter(e => longAway(seenAt.get(e))))
+    const gone = new Set(list.filter(e => (old.includes(e) || missed.get(e)?.has('all')) && longAway(seenAt.get(e))))
     return {
       rows: results.flatMap(r => r.rows).filter(r => r.status !== 'last-seen' || !gone.has(r.host!)).map(r => r.subagents && gone.has(r.host!) ? { ...r, subagents: r.subagents.filter(s => s.status === 'done') } : r),
       sessions: results.flatMap(r => r.sessions ?? []).filter(s => !gone.has(s.host!)),
       warnings: [...warnings, ...results.flatMap(r => r.warnings), ...unreachableBots(bots)], limits: results.flatMap(r => r.limits ?? []),
-      behind: old.map(e => ({ host: e, name: nameOf(e), at: seenAt.get(e), offline: offline.has(e) })),
+      behind: list.filter(e => old.includes(e) || missed.get(e)?.size).map(e => {
+        if (old.includes(e)) return { host: e, name: nameOf(e), at: seenAt.get(e), offline: offline.has(e) }
+        const times = [...missed.get(e)!.values()]
+        return { host: e, name: nameOf(e), at: times.includes(undefined) ? undefined : Math.min(...times as number[]), offline: false, slow: true }
+      }),
       // 旧数据的时刻不参与：本机的状态事件按这个时刻判断新旧。
       observedAt: Math.min(Date.now(), ...list.filter(e => !old.includes(e)).map(e => latest.get(e)?.observedAt ?? Infinity))
     }
   }
-  const seenAt = new Map<string, number>()
+  // missed：最近一轮没读到的部分，和它们上次读到的时刻。
+  const seenAt = new Map<string, number>(), missed = new Map<string, Missed>()
+  const miss = (environment: string, parts: string[] = []) => {
+    const before = missed.get(environment)
+    const now: Missed = new Map(parts.map(part => [part, before?.has(part) ? before.get(part) : seenAt.get(environment)]))
+    missed.set(environment, now)
+    return now
+  }
   const keep = (environment: string, warnings: string[] = []) => {
     const last = latest.get(environment)
     latest.set(environment, { rows: last?.rows.map(lastSeen) ?? [], sessions: last?.sessions?.map(lastSeenSession), warnings, observedAt: Date.now() })
@@ -138,7 +169,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
     const saved = await cacheGet<Snapshot>(orca.storage, ALL_SNAPSHOT_KEY)
     for (const [environment, name] of Object.entries(saved?.host?.names ?? {})) {
       savedNames.set(environment, name)
-      const mine = (x: { host?: string }) => x.host === environment, old = saved!.behind?.find(mine), at = old ? old.at : saved!.updatedAt
+      const mine = (x: { host?: string }) => x.host === environment, old = saved!.behind?.find(b => mine(b) && !b.slow), at = old ? old.at : saved!.updatedAt
       if (typeof at !== 'number') continue
       seenAt.set(environment, at); unread.add(environment)
       latest.set(environment, { rows: saved!.rows.filter(mine), sessions: saved!.sessions?.filter(mine), warnings: [], observedAt: at })
@@ -147,18 +178,32 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   })()
   // 读一台配对主机，结果放进 latest。已确认连不上的先探测，还连不上就不跑整套命令，上次的行留着。
   const readRemote = async (orca: OrcaWorkerApi, environment: string, first?: (data: SourceResult) => Promise<void>, options?: LoadOptions) => {
-    const down = offline.get(environment)
-    if (down && !options?.fresh && Date.now() - down.tried < (longAway(seenAt.get(environment)) ? LONG_RETRY : RETRY[Math.min(down.misses, RETRY.length) - 1])) return
+    const down = offline.get(environment), rounds = slow.get(environment) ?? 0, who = `[crew] environment ${environment} (${nameOf(environment)})`
+    const since = down?.tried ?? readAt.get(environment) ?? 0
+    const wait = Math.max(rounds ? SLOW_GAP[Math.min(rounds, SLOW_GAP.length) - 1] : 0, down ? longAway(seenAt.get(environment)) ? LONG_RETRY : RETRY[Math.min(down.misses, RETRY.length) - 1] : 0)
+    if (!options?.fresh && Date.now() - since < wait) return
     if (down) await probe(environment)
     if (!offline.has(environment)) {
-      if (down) orca.log(`[crew] environment ${environment} (${nameOf(environment)}) reachable again`)
-      try {
-        const result = await readOne(orca, environment, first, options)
-        if (!offline.has(environment)) { latest.set(environment, result); seenAt.set(environment, result.observedAt); unread.delete(environment); return }
-      } catch (e) { if (!offline.has(environment)) throw e }
-      orca.log(`[crew] environment ${environment} (${nameOf(environment)}) unreachable: ${message(offline.get(environment)?.error)}`)
+      const count: { ok: number; lost: number; error?: unknown } = { ok: 0, lost: 0 }
+      replies.set(environment, count)
+      const result = await readOne(orca, environment, first, options).catch(e => { if (!offline.has(environment) && !isNoReply(e)) throw e }).finally(() => readAt.set(environment, Date.now()))
+      const gone = offline.has(environment)
+      // 一条回应都没有，和连不上一样处理。
+      if (!gone && !count.ok && count.lost) offline.set(environment, { tried: Date.now(), misses: (down?.misses ?? 0) + 1, error: count.error })
+      if (count.lost && !gone) slow.set(environment, rounds + 1); else slow.delete(environment)
+      if (!offline.has(environment)) {
+        if (down) orca.log(`${who} reachable again`)
+        if (!!count.lost !== !!rounds) orca.log(`${who} ${count.lost ? `slow: ${count.lost} commands got no reply` : 'answers normally again'}`)
+        if (result) {
+          latest.set(environment, fillMissed(result, latest.get(environment), miss(environment, result.missed)))
+          seenAt.set(environment, result.observedAt); unread.delete(environment)
+        } else { miss(environment, ['all']); keep(environment) }
+        return
+      }
+      if (!down) orca.log(`${who} unreachable: ${message(offline.get(environment)?.error)}`)
       warned.delete(environment)
-    }
+    // 本来只是不回话，现在真连不上了：回到便宜探测的短间隔。
+    } else if (isUnreachable(offline.get(environment)?.error)) slow.delete(environment)
     keep(environment)
   }
   const readAll = async (orca: OrcaWorkerApi, onCore: ((data: SourceResult) => Promise<void>) | undefined, options: LoadOptions | undefined) => {
@@ -178,7 +223,6 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
           if (seenAt.has(environment)) unread.add(environment)
           keep(environment, warnings)
         })
-        .then(() => { readAt.set(environment, Date.now()) })
         .finally(() => { if (inflight.get(environment) === run) inflight.delete(environment) })
       if (environment !== LOCAL) inflight.set(environment, run)
       return run

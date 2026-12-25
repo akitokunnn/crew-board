@@ -35,8 +35,8 @@ export type MainSession = { status?: 'working'|'idle'|'waiting-person'|'last-see
 export type HostMode = 'follow' | 'all'
 /** names：全部模式下配对主机的环境 ID → 名字；local：全部模式下本机的名字。进行中按机器分组时用。 */
 export type HostView = { mode: HostMode; name?: string; names?: Record<string, string>; local?: string }
-/** 显示的不是现在的数据的配对主机。at：最后一次读到的时刻，没读到过就没有；offline：已确认连不上，否则只是重启后还没读完。 */
-export type Behind = { host: string; name: string; at?: number; offline: boolean }
+/** 显示的不是现在的数据的配对主机。at：最后一次读到的时刻，没读到过就没有；offline：已确认连不上；slow：这一轮只读到一部分，at 是缺的那部分上次读到的时刻；都不是就是重启后还没读完。 */
+export type Behind = { host: string; name: string; at?: number; offline: boolean; slow?: boolean }
 /** 连不上这么久以后，「上次在干」已说明不了什么（看板里最长的无动静判定也是 3 小时）：撤下旧的进行中行，提示不再当警告。没读到过的一开始就算。 */
 export const longAway = (at: number | undefined, now = Date.now()) => at === undefined || now - at >= 3 * 60 * 60 * 1000
 /** limits：只影响已完成列表是否完整的数量上限，和影响进行中判断的 warnings 分开放。 */

@@ -10,6 +10,11 @@ const executable = process.env.ORCA_CLI_COMMAND || (process.platform === 'win32'
 // 命令失败时 stdout 里仍有错误 JSON。配对机器连不上（对方拒绝约 1 秒，没回应约 13 秒）报 remote_runtime_unavailable；
 // 连上了但迟迟不回话，会先被 20 秒超时杀掉，没有错误码：那是机器忙，不是连不上。
 export const isUnreachable = (e: unknown) => (e as { code?: unknown } | undefined)?.code === 'remote_runtime_unavailable'
+// 没等到回应：被超时杀掉，或对方说忙、一时接不上。和对方明确报错分开。
+export const isNoReply = (e: unknown) => {
+  const { code, killed } = (e ?? {}) as { code?: unknown; killed?: boolean }
+  return !!killed && !code || ['runtime_timeout', 'remote_runtime_unavailable', 'remote_runtime_busy', 'runtime_rpc_queue_overloaded'].includes(code as string)
+}
 // environment 为空时不带 --environment（environment list 只认本机自己的 Orca，拒绝 local）。
 export function cliOn(environment?: string) {
   return async function <T>(...args: string[]): Promise<T> {

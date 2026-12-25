@@ -57,9 +57,9 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const view=source.view?.(),host=view?.mode==='all'&&!Object.keys(view.names??{}).length&&snapshot.host?.mode==='all'?snapshot.host:view
         snapshot=cleanJson({ ...snapshot,rows:publicRows(visibleRows(raw,Date.now(),false)),error,host,scope:viewKey()||undefined }) as Snapshot
         const sig=JSON.stringify({...snapshot,updatedAt:0});if(sig!==posted){orca.panels.post('board.changed',snapshot);posted=sig}
-        const c=counts(snapshot.rows),main=snapshot.sessions?.filter(mainWorking).length??0,behind=snapshot.behind?.filter(b=>!b.offline||!longAway(b.at)).map(b=>b.name).join(tr('、')),partial=!!snapshot.warnings?.length||!!behind,ready=snapshot.updatedAt!==null
+        const c=counts(snapshot.rows),main=snapshot.sessions?.filter(mainWorking).length??0,names=(slow:boolean)=>snapshot.behind?.filter(b=>!!b.slow===slow&&(!b.offline||!longAway(b.at))).map(b=>b.name).join(tr('、')),behind=names(false),slow=names(true),partial=!!snapshot.warnings?.length||!!behind||!!slow,ready=snapshot.updatedAt!==null
         const text=ready?barText(main,c.working,c.stuck,error||partial?'*':'',lang):`— ${tr('在干')}`
-        const tooltip=(ready?tr('{} 个主会话在跑，派出去 {} 个').replace('{}',String(main)).replace('{}',String(c.working))+tr('；'):'')+(error?tr('读取失败，* 为上次数据'):behind?tr('* {} 现在没读到，未计入').replace('{}',behind):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含空闲和等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
+        const tooltip=(ready?tr('{} 个主会话在跑，派出去 {} 个').replace('{}',String(main)).replace('{}',String(c.working))+tr('；'):'')+(error?tr('读取失败，* 为上次数据'):behind?tr('* {} 现在没读到，未计入').replace('{}',behind):slow?tr('* {} 响应很慢，部分是旧数据').replace('{}',slow):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含空闲和等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
         const barSig=JSON.stringify({text,tooltip});if(barSig!==bar){await orca.host.call('statusBar.update',{id:'working',text,tone:'accent',tooltip});bar=barSig}
       }
       // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度等变化时最多每 saveMs 写一次。

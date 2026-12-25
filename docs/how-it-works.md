@@ -68,12 +68,19 @@ Orca reports an open worker as idle through `bot work list` or a finished turn (
 
 ### Machines that are offline
 
-- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A command that times out means the machine is busy, not offline.
+- A paired machine counts as offline only when a command reports `remote_runtime_unavailable` and a follow-up `orca host name` probe does too. A round in which no command gets a reply is shown the same way. When only some commands time out, see [Machines that respond slowly](#machines-that-respond-slowly).
 - The panel shows a single notice: which machine is offline and how old its data is. The rows and main sessions read earlier stay, marked **Last seen: Working**. Their clocks stop and they are left out of the working counts and the status bar total. The status bar shows `*`, and its tooltip names the machine left out.
 - From then on each round runs only that probe, 10 and later 30 seconds apart. Everything is read again within about a minute of the machine coming back. The refresh button retries at once.
 - After 3 hours offline, its unfinished rows and main sessions are withdrawn: "last seen working" no longer says anything about now, and 3 hours is also the longest inactivity limit on the board. Finished rows stay as usual. The notice becomes one muted line, the status bar drops the `*`, and the probe slows down to once a minute.
 - The log gets one line when a machine goes offline and one when it is back.
 - After a restart, a machine that has not been read yet shows its rows from the last snapshot in the same way.
+
+### Machines that respond slowly
+
+- When only some commands to a paired machine get no reply in a round, one muted line says so: "X is responding slowly; some data is from N ago". There is no warning per command. What was read updates as usual. What was not keeps its previous data: unfinished rows read **Last seen: Working**, are left out of the working counts, and are withdrawn after 3 hours. The status bar shows `*`.
+- Crew then sends that machine one command at a time and waits 1 minute before reading it again, or 2 minutes from the second such round on. If nothing has replied after 4 commands, the rest of that round is skipped.
+- One round in which everything replies restores the normal pace. The refresh button reads at once.
+- An error the machine actually reports, such as a bot that does not exist, still gets its own warning.
 
 ## Following hosts
 
