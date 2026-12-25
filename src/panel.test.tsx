@@ -208,7 +208,7 @@ test('机器 → bot → 聊天三级：同一个 bot 的聊天收在一起，�
   const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows,sessions,host:view_})}}),locale:'zh-CN'})
   try{
     const pico=()=>groupBox(view,'Pico','3 在干')
-    assert.ok(groupBox(view,'Studio','1 + 6 在干'));assert.ok(pico());assert.ok(groupBox(view,'Atlas','1 + 2 在干'))
+    assert.ok(groupBox(view,'Studio','7 在干'));assert.ok(pico());assert.ok(groupBox(view,'Atlas','3 在干'))
     assert.ok(!pico()!.text.includes('等你回复'),'展开时由聊天自己写')
     assert.ok(pico()!.text.includes('▾')&&!pico()!.text.includes('个聊天'))
     await view.press(pico()!)
@@ -340,10 +340,10 @@ test('全部主机：点机器标题收起这台机器下的全部组和派活�
   const view=await mount(panel,{host,locale:'zh-CN'})
   try{
     const machine=()=>groupBox(view,'Build-02')
-    assert.ok(machine()?.text.includes('3 在干'))
+    assert.ok(machine()?.text.includes('4 在干'))
     await view.press(machine()!)
     for(const text of ['远程的活','远程战役','远程没归属','Luna · Home'])assert.equal(view.find({text}),null,text)
-    assert.ok(machine()?.text.includes('3 在干'),'收起后仍显示在干数')
+    assert.ok(machine()?.text.includes('4 在干'),'收起后仍显示在干数')
     assert.ok(view.find({text:'本机的活'}),'别的机器不受影响')
     assert.deepEqual(view.persisted.plugin['board.collapsed'],['machine:env'],'收起状态存进 board.collapsed')
     await view.press(machine()!)

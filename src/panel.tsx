@@ -208,7 +208,7 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 // 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
 // 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，标题至少留 80px。
-function Header({title,note,open,hidden,main,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
+function Header({title,note,open,hidden,main=0,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main?:number;working:number;stuck:number;waiting:boolean}){
   return <Box direction="row" wrap justify="end" gap="xs">
     <Box direction="row" grow width={80} gap="xs">
       <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
@@ -254,7 +254,7 @@ const laneWaiting=(lane:Lane)=>lane.groups.some(chatAsking)||asking(laneRows(lan
 function LaneView({lane}:{lane:Lane}){
   const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
   // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
-  const waiting=!open&&laneWaiting(lane)
+  const waiting=!open&&laneWaiting(lane),{working,stuck}=counts(laneRows(lane))
   const body=open&&<>
     {lane.groups.map(g=><GroupView key={g.key} group={g}/>)}
     {lane.loose.length>0&&<PageRows rows={lane.loose} page={page} onPage={p=>set(loosePage,{...read(loosePage),[lane.key]:p})}/>}
@@ -262,7 +262,7 @@ function LaneView({lane}:{lane:Lane}){
   if(!lane.title)return <Stack gap="sm">{body}</Stack>
   return <Box border radius="md" gap="none">
     <List><ListItem key={lane.key} onPress={()=>toggleCollapsed(lane.key,open)}>
-      <Header title={lane.title} open={open} hidden={hiddenChats([lane])} main={lane.main} {...counts(laneRows(lane))} waiting={waiting}/>
+      <Header title={lane.title} open={open} hidden={hiddenChats([lane])} working={lane.main+working} stuck={stuck} waiting={waiting}/>
     </ListItem></List>
     {open&&<Box paddingX="sm" paddingY="xs" gap="xs">{body}</Box>}
   </Box>
@@ -280,10 +280,11 @@ function behindText(b:Behind){
 }
 function MachineView({machine,behind}:{machine:Machine;behind?:Behind}){
   const age=behind&&ago(behind)
+  const {working,stuck}=counts(machine.lanes.flatMap(laneRows)),main=machine.lanes.reduce((n,l)=>n+l.main,0)
   const key=`machine:${machine.key}`,open=!machine.title||!read(collapsed).includes(key)
   return <Stack gap="sm">
     {machine.title&&<Box border background="muted" radius="md"><List><ListItem key={key} onPress={()=>toggleCollapsed(key,open)}>
-      <Header title={machine.title} note={age&&tr('{}前的数据').replace('{}',age)} open={open} hidden={hiddenChats(machine.lanes)} main={machine.lanes.reduce((n,l)=>n+l.main,0)} {...counts(machine.lanes.flatMap(laneRows))} waiting={!open&&machine.lanes.some(laneWaiting)}/>
+      <Header title={machine.title} note={age&&tr('{}前的数据').replace('{}',age)} open={open} hidden={hiddenChats(machine.lanes)} working={main+working} stuck={stuck} waiting={!open&&machine.lanes.some(laneWaiting)}/>
     </ListItem></List></Box>}
     {open&&machine.lanes.map(l=><LaneView key={l.key} lane={l}/>)}
   </Stack>
