@@ -232,3 +232,22 @@ test('三个 bot 一起读，worker-list 不等它们；有一个读不到时，
   const {rows,warnings}=await run
   assert.deepEqual(rows.map(r=>r.id),['b1','d1','e1']);assert.deepEqual(warnings,['Bot c 不可达，暂不计入该 bot','Bot d 报告关联暂不可读'])
 })
+test('补详情后只重拼已读到的：有 bot 主机不可达、标题又没问到时，点一次刷新只读一轮，没问到的下一轮再问',async()=>{
+  const {o}=fake();let lists=0,chats=0,busy=true
+  o.bots=['a','b'];o.works={a:[],b:[]};o.agents=[chat('unknown')]
+  const read=(async(...args:string[])=>{
+    if(args.join(' ')==='bot list'){lists++;return {bots:o.bots.map(id=>({id,name:`Bot ${id}`})),unreachable:[{name:'other'}]}}
+    if(args[1]==='chats'){chats++;if(args[3]==='b'&&busy)throw Object.assign(new Error('busy'),{code:'runtime_timeout'});return {chats:args[3]==='b'?[{id:'unknown',title:'主题'}]:[]}}
+    if(args[0]==='agent')return {agents:o.agents}
+    if(args[1]==='worker-list')return {workers:[]}
+    return {items:[],worktrees:[]}
+  }) as typeof cli
+  const main=createWorker({...createSource(read,Date.now,{load:async(_n,_w,rows)=>rows}),localRows:undefined},{files:[],localMs:3600000,recheckMs:60000})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true},'workspace.list':{workspaces:[]}} as never})})
+  try{
+    await w.request('board.refresh');await tick();lists=chats=0
+    await w.request('board.refresh');await tick();assert.deepEqual([lists,chats],[1,2])
+    busy=false;await w.request('board.refresh');await tick()
+    assert.deepEqual([lists,chats],[2,4]);assert.equal((await w.request('board.get')).sessions?.[0].title,'Bot b · 主题')
+  }finally{await w.deactivate()}
+})

@@ -356,3 +356,12 @@ test('配对列表十分钟内只读一次；手动刷新立即重读；读失�
   await source.load(orca, undefined, { fresh: true }); assert.equal(lists, 3)
   await later(10 * 60000 + 1, async () => { await source.load(orca) }); assert.equal(lists, 4)
 })
+test('补到详情后的重拼只动本机：不读配对列表，也不读配对主机', async () => {
+  const calls: string[] = [], loads: unknown[] = []
+  const read = (async (...args: string[]) => { calls.push(args.join(' ')); return args[0] === 'environment' ? { environments: [{ id: 'env', name: 'Studio' }] } : {} }) as typeof cli
+  const source = createHostsSource(environment => ({ load: async (_o, _c, options) => { loads.push([environment, !!options?.rebuild]); return { rows: [row(environment)], warnings: [], observedAt: Date.now() } }, open: async () => 'terminal', openPanel: async () => {} }), read, 'Laptop', 500, 0)
+  const orca = { storage: { get: async () => null, set: async () => {} }, log: () => {} } as unknown as OrcaWorkerApi
+  source.setMode('all'); await source.load(orca, undefined, { fresh: true }); calls.length = loads.length = 0
+  const result = await source.load(orca, undefined, { core: false, rebuild: true })
+  assert.deepEqual([calls, loads], [[], [['local', true]]]); assert.deepEqual(result.rows.map(r => r.id), ['local', 'env'])
+})

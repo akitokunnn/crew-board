@@ -68,7 +68,7 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   const readLocal = async (orca: OrcaWorkerApi, first?: (data: SourceResult) => Promise<void>, options?: LoadOptions) => {
     const run = queue.then(() => local().load(orca, first, { ...options, covered: mode === 'all' ? [...names?.values() ?? []] : undefined }))
     queue = run.catch(() => {})
-    const [result] = await Promise.all([run, remotes.learnLocal(LOCAL)])
+    const [result] = await Promise.all([run, options?.rebuild ? undefined : remotes.learnLocal(LOCAL)])
     latest = result
   }
   const viewKey = () => mode === 'all' ? 'all' : current === LOCAL ? '' : current
@@ -89,8 +89,12 @@ export function createHostsSource(make = (environment: string, read: typeof cli)
   }
   // 慢主机读完时补推给最近一轮；手动刷新补的那次替掉它前面的，只推最后的结果。
   const late = new Map<string, { run: Promise<void>; key: string; push: () => Promise<void> | undefined }>()
+  let said: string[] = []
   const load = async (orca: OrcaWorkerApi, onCore: ((data: SourceResult) => Promise<void>) | undefined, options: LoadOptions | undefined) => {
-    const warnings: string[] = [], all = mode === 'all'
+    const all = mode === 'all'
+    // 本机补到了详情：只重拼本机的，别的主机和配对列表都不读。
+    if (options?.rebuild) { if (all || current === LOCAL) await readLocal(orca, undefined, options); return merge(said) }
+    const warnings: string[] = said = []
     // 跟随的主机可能已解除配对：手动刷新或它整轮拒绝时复核，确认了就改回本机。
     if ((all || current !== LOCAL) && (options?.fresh || all && Date.now() - listedAt >= PAIRED_FOR || (all ? [...names?.keys() ?? []] : [current]).some(remotes.refused))) await environments().catch(async () => { if (all) warnings.push(t('配对主机列表暂不可读')); names ??= await remotes.savedNames(orca) })
     const key = viewKey()

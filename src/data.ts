@@ -29,8 +29,8 @@ export type OpenTarget = 'terminal' | 'worker' | 'workspace'
 /** unreachable：bot list 报的不可达主机名（配对时存的名字），由 hosts 写成警告，已单独提示连不上的不重复写。 */
 export type SourceResult={rows:BoardRow[];warnings:string[];limits?:string[];kept?:string[];unreachable?:string[];behind?:Behind[];seen?:Record<string,number>;observedAt:number;sessions?:MainSession[]}
 type LocalReader={load(now:number,workspaces:Workspace[],rows:BoardRow[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>}
-/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读；filled：本机的详情在后台补到了，再用 core=false 读一次就能拿到。 */
-export type LoadOptions={core?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>;filled?:()=>void}
+/** core=false 只重读本机会话（tokens、外派），沿用上次 Orca CLI 结果；fresh：手动刷新，不用缓存的 bot 列表；late：全部主机模式下慢主机晚到时补推合并结果；covered：另外单独读的配对主机名，bot 列表说它们不可达时不为此反复重读；filled：本机的详情在后台补到了，再用 rebuild 读一次就能拿到；rebuild：只拿已经读到的重拼，不发任何列表命令。 */
+export type LoadOptions={core?:boolean;rebuild?:boolean;fresh?:boolean;covered?:string[];late?:(result:SourceResult)=>Promise<void>;filled?:()=>void}
 export type Source = {
   localRows?(orca:OrcaWorkerApi,rows:BoardRow[],hints:string[]):Promise<BoardRow[]>
   prepare?(orca:OrcaWorkerApi):Promise<void>;load(orca: OrcaWorkerApi,onCore?:(result:SourceResult)=>Promise<void>,options?:LoadOptions): Promise<SourceResult>; open(orca: OrcaWorkerApi, row: BoardRow): Promise<OpenTarget>; openReport?(orca:OrcaWorkerApi,path:string):Promise<void>; openPanel(): Promise<unknown> }
@@ -144,8 +144,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
   let strays=new Set<string>()
   // 安静太久的会话最近一次读到的记录；updatedAt 没变就还有效。
   const histories=new Map<string,{updatedAt:number;readAt:number;history?:History}>(),asking=new Map<string,Promise<Detail|undefined>>()
-  // 聊天 ID → 所属 bot 和「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查。
-  const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>(),listed=new Set<string>()
+  // 聊天 ID → 所属 bot 和「bot · 聊天标题」；looked 记下已经问过 bot chats 的会话，不反复查；没问成的下一轮列表再问。
+  const chatTitles=new Map<string,{bot:string;title:string}>(),looked=new Set<string>(),askAgain=new Set<string>(),listed=new Set<string>()
   // 文件事件不等 CLI 返回，但同一份会话游标只能串行更新。
   let reading=Promise.resolve()
   const activity=createActivityReader(readCli)
@@ -198,11 +198,13 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
       await restore(orca)
       // 有 bot 主机不可达时每轮都完整重读，主机恢复后下一轮就去掉警告、补上它的数据。
       const missing=()=>botCache?.unreachable?.some(u=>!options?.covered?.includes(u.name??''))
-      if(options?.core===false&&lastCore&&!missing()){
+      if(lastCore&&(options?.rebuild||options?.core===false&&!missing())){
         const {warnings,limits,unreachable,observedAt}=lastCore,{rows,sessions}=await lastCore.read()
         return {rows:await readLocal(orca,rows),warnings,limits,unreachable,observedAt,sessions}
       }
       const now=clock(),warnings:string[]=[],limits:string[]=[],unreachable:string[]=[],seen=new Set<string>(),terminalByWorkspace=new Map<string,TerminalAgent[]>()
+      for(const id of askAgain)looked.delete(id)
+      askAgain.clear()
       let partial=false
       const unlisted=strays
       // 配对主机没回应的不直接警告：这一轮整份不用时，由 remotes 合成一条提示。
@@ -410,7 +412,8 @@ export function createSource(readCli:typeof cli=cli,clock=Date.now,local:LocalRe
           for(const s of unknown)looked.add(s.id)
           const workers=new Set((await activeWorkers()).map(sessionOf))
           if(unknown.every(s=>workers.has(s.id)))return
-          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`});got=true}catch(e){/* 标题退回 agent list 的；没等到回应的下一轮再问 */if(isNoReply(e))for(const s of unknown)looked.delete(s.id)}}
+          for(const bot of await botsPromise){try{for(const c of (await readCli<{chats:{id:string;title:string}[]}>('bot','chats','--bot',bot.id)).chats)chatTitles.set(c.id,{bot:bot.name,title:`${bot.name} · ${c.title}`})}catch(e){/* 标题退回 agent list 的 */if(isNoReply(e))for(const s of unknown)askAgain.add(s.id)}}
+          if(unknown.some(s=>chatTitles.has(s.id)))got=true
         }
         await titles()
         let guardBudget=3

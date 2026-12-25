@@ -32,7 +32,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
     activate(orca:OrcaWorkerApi){
       stopped=false
       let lang=language();const tr=(key:Parameters<typeof t>[0])=>t(key,lang)
-      let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:{key:string;run:Promise<void>}|undefined,again:boolean|undefined,lastCoreAt=0
+      let raw:BoardRow[]=[],snapshot:Snapshot=EMPTY,bar='',posted='',pending:{key:string;run:Promise<void>}|undefined,again:number|undefined,lastCoreAt=0
       // 手动刷新要求下一次读取不用缓存（如 bot 列表），由真正开始读的那一轮取走。
       let fresh=false
       // 每台主机（及全部模式）各存一份快照，换过去先显示它；读完时已不在看这台的结果直接丢掉。
@@ -103,19 +103,20 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         return known.filter(s=>s.status!=='idle'||raw.some(r=>r.host===s.host&&r.owner===s.id&&running(r)))
       }
       // 同一台主机只跑一轮，期间再要刷新就排一轮；换了主机不等旧主机那轮读完。
-      const refresh=(core:boolean):Promise<void>=>{
+      // level：2 完整读一轮，1 只重读本机会话，0 只拿已读到的重拼。
+      const refresh=(level:0|1|2):Promise<void>=>{
         const at=viewKey(),epoch=revision
-        if(pending?.key===at){again=core||!!again;return pending.run}
+        if(pending?.key===at){again=Math.max(level,again??0);return pending.run}
         again=undefined
         const run:Promise<void>=(async()=>{
           await restored
-          const manual=fresh;fresh=false
+          const manual=level===2&&fresh;if(manual)fresh=false
           try{
             const result=await source.load(orca,async first=>{
               // 只有完全没有快照时才先推 Orca 快速列表；已有快照时整轮完成再替换。
               if(stopped||epoch!==revision||at!==viewKey()||snapshot.updatedAt!==null&&!blank)return
               blank=false;setRows(first.rows,first.observedAt);snapshot={...snapshot,sessions:setSessions(first.sessions,first.observedAt),updatedAt:Date.now(),...notes(first),fromCache:false,enriching:true};await publish()
-            },{core,fresh:manual,filled:()=>{if(!stopped&&epoch===revision&&at===viewKey())void refresh(false)},late:async result=>{
+            },{core:level===2,...level===0&&{rebuild:true},fresh:manual,filled:()=>{if(!stopped&&epoch===revision&&at===viewKey())void refresh(0)},late:async result=>{
               // 全部主机模式下慢主机晚到：只换远程部分，本机行和主会话保留文件事件之后的最新状态。
               if(stopped||epoch!==revision||at!==viewKey())return
               setRows([...raw.filter(r=>!r.host),...result.rows.filter(r=>r.host)],result.observedAt)
@@ -126,7 +127,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             if(!stopped&&epoch===revision&&at!==viewKey())return void switchHost()
             if(stopped||epoch!==revision)return
             blank=false
-            if(core)lastCoreAt=Date.now()
+            if(level===2)lastCoreAt=Date.now()
             setRows(result.rows,result.observedAt);snapshot={...snapshot,sessions:setSessions(result.sessions,result.observedAt),updatedAt:Date.now(),...notes(result),fromCache:false,enriching:false}
             // 推送期间可能换了主机，这份结果不能存到新主机名下。
             await publish();if(!stopped&&epoch===revision&&at===viewKey())await save()
@@ -134,7 +135,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         })().finally(()=>{
           if(pending?.run!==run)return
           pending=undefined
-          if(again!==undefined&&!stopped){const next=again;again=undefined;void refresh(next)}
+          if(again!==undefined&&!stopped){const next=again as 0|1|2;again=undefined;void refresh(next)}
         })
         pending={key:at,run}
         return run
@@ -145,7 +146,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       const changed=async(paths:string[]):Promise<void>=>{
         await restored
         if(stopped||viewKey()&&viewKey()!=='all')return
-        if(!source.localRows)return refresh(false)
+        if(!source.localRows)return refresh(1)
         for(const path of paths)changes.add(path)
         if(reading)return
         reading=true
@@ -169,14 +170,14 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       if(options.home||source.localRows)sessions=watchSessions(options.home??homedir(),paths=>void changed(paths))
       // 本机会话每 localMs 兜底；Orca CLI 在数据文件变化或兜底间隔到了才跑。
       const refocus=(now:boolean)=>void source.refocus?.(orca,now).then(moved=>moved&&!stopped?switchHost():undefined).catch(e=>orca.log('[crew] '+String(e)))
-      const tick=async()=>{sessions?.ensure();refocus(false);await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs);if(!stopped)later(()=>void tick(),localMs)}
+      const tick=async()=>{sessions?.ensure();refocus(false);await refresh(watching===false||Date.now()-lastCoreAt>=fallbackMs?2:1);if(!stopped)later(()=>void tick(),localMs)}
       let watching:boolean|undefined,lastSig='',debounce:ReturnType<typeof setTimeout>|undefined
       const watch=async()=>{
         const sig=await fileSignature(files)
         if(stopped)return
         // 一个文件都 stat 不到就退回每轮都跑 CLI 的定时轮询。
         watching=sig.replace(/\|/g,'')!==''
-        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(true)},Math.max(debounceMs,lastCoreAt+recheckMs-Date.now()))}
+        if(watching&&lastSig&&sig!==lastSig){if(debounce){clearTimeout(debounce);timers.delete(debounce)}debounce=later(()=>{debounce=undefined;void refresh(2)},Math.max(debounceMs,lastCoreAt+recheckMs-Date.now()))}
         lastSig=sig;later(()=>void watch(),watchMs)
       }
       // 读取路径只返回已经发布的内存快照，即使缓存恢复/后台刷新尚未结束也不等待或启动查询。
@@ -185,12 +186,12 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const {locale}=input as {locale:string},before=lang
         useLocale(locale);await publish(snapshot.error)
         // 警告等文字在读取时就写成了当时的语言，换了语言要重读。
-        if(lang!==before){void cacheSet(orca.storage,LOCALE_KEY,locale);void refresh(true)}
+        if(lang!==before){void cacheSet(orca.storage,LOCALE_KEY,locale);void refresh(2)}
         return {ok:true}
       })
       orca.panels.handle('board.get',()=>snapshot)
       // 手动刷新：完整读一轮（含 Orca CLI）。已有一轮在读时它可能早于点击，等它后面补的那轮读完再返回。
-      orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();refocus(true);fresh=true;await refresh(true);if(pending)await pending.run;return {ok:true}})
+      orca.panels.handle('board.refresh',async()=>{await restored;sessions?.ensure();refocus(true);fresh=true;await refresh(2);if(pending)await pending.run;return {ok:true}})
       const findRow=async(id:string,host?:string)=>{await restored;return raw.find(r=>r.id===id&&r.host===host)??await history.find(id,host)}
       orca.panels.handle('board.open',async({id,host})=>{
         const row=await findRow(id,host);if(!row)return {ok:false,error:tr('任务已不在看板中')}
@@ -224,7 +225,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         // 首次切到全部主机还没有快照：手上的行本来就在范围内，先留着，不然要空白到本机冷扫描读完。
         else if(key==='all')raw=before
         snapshot={rows:raw,sessions:setSessions(cached?.sessions??(key==='all'?beforeSessions:undefined),0),warnings:cached?.warnings??[],limits:cached?.limits,behind:cached?.behind,seen:cached?.seen,fromCache:!blank,enriching:true,updatedAt:Date.now()}
-        await publish();void refresh(true)
+        await publish();void refresh(2)
       }
       orca.panels.handle('board.host',async({mode})=>{await restored;if(source.setMode?.(mode))await switchHost();return {ok:true}})
       orca.events.on('workspace.changed',async e=>{
@@ -245,7 +246,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
             await publish(snapshot.error)
           }
           // 离上次读 Orca 至少 recheckMs 才重读，worker 和普通终端的事件不会把 CLI 刷爆。
-          else if(state!=='done'&&!sessionCheck)sessionCheck=later(()=>{sessionCheck=undefined;void refresh(true)},Math.max(0,lastCoreAt+recheckMs-Date.now()))
+          else if(state!=='done'&&!sessionCheck)sessionCheck=later(()=>{sessionCheck=undefined;void refresh(2)},Math.max(0,lastCoreAt+recheckMs-Date.now()))
           return
         }
         const status=activeStatus(state,false,row.status==='waiting-coordinator'&&state==='done')
