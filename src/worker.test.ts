@@ -123,7 +123,7 @@ test('配对主机上的 bot 不读 work / item，也不产生警告',async()=>{
 test('事件即时变黄并更新状态栏，跳转不发送消息',async()=>{
   const rows=[{...fixture.rows[2],terminalId:'t1',sessionId:'s1',report:undefined}]
   let opened='',release:()=>void=()=>{};const blocked=new Promise<void>(r=>{release=r})
-  const main=createWorker({load:async()=>{await blocked;return {rows,warnings:[],observedAt:Date.now()}},open:async(_orca,row)=>{opened=row.id;return 'terminal'},openPanel:async()=>{opened='panel'}})
+  const main=createWorker({load:async()=>{await blocked;return {rows,warnings:[],observedAt:Date.now()}},open:async(_orca,row)=>{opened=row.id;return 'terminal'},openPanel:async()=>{opened='panel'}},{burstMs:0})
   const host=mockHost({results:{'statusBar.update':{ok:true}},storage:{'board.snapshot.v1':JSON.parse(JSON.stringify({rows,updatedAt:Date.now()}))}})
   const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
   const initial=await readySnapshot(()=>worker.request('board.get'))
@@ -394,6 +394,28 @@ test('状态栏写「主会话 + 派出去的 在干」，只有一类写总数�
   assert.equal(barText(1,2,1,'*','zh'),'1 + 2* 在干 · 1* 卡住')
   assert.equal(barText(4,10,2,'','en'),'4 + 10 Working · 2 Stuck')
 })
+test('状态没变的事件攒着一起推，状态变了立刻推',async()=>{
+  const rows=[{...fixture.rows[2],sessionId:'w1',report:undefined}],sessions=[{id:'home',title:'Home',paneKey:'pane-home'}]
+  const main=createWorker({load:async()=>({rows,sessions,warnings:[],observedAt:Date.now()-60000}),open:async()=>'terminal',openPanel:async()=>{}},{files:[],burstMs:300,activityMs:500})
+  const worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const posts=()=>worker.posts.filter(p=>p.event==='board.changed').length,wait=(ms:number)=>new Promise(r=>setTimeout(r,ms))
+  try{
+    for(let i=0;i<100&&(await worker.request('board.get')).updatedAt===null;i++)await wait(10)
+    await wait(20)
+    const before=posts(),at=Date.now()
+    for(let i=0;i<20;i++){
+      await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',sessionId:'w1',state:'working',receivedAt:at+i})
+      await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane-home',sessionId:'home',state:'working',receivedAt:at+i})
+    }
+    assert.equal(posts(),before);await wait(600)
+    assert.equal(posts(),before+1);assert.equal((await worker.request('board.get')).rows[0].at,at+19)
+    await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',sessionId:'w1',state:'done',receivedAt:at+30})
+    assert.equal(posts(),before+2)
+    for(const state of ['working','done','working'] as const)await worker.emit('agent.status.changed',{workspaceId:null,paneKey:'pane',sessionId:'w1',state,receivedAt:Date.now()+40})
+    assert.equal(posts(),before+2,'扎堆的变化等一下一起推');await wait(400)
+    assert.equal(posts(),before+3);assert.equal((await worker.request('board.get')).rows[0].status,'working')
+  }finally{await worker.deactivate()}
+})
 test('主会话计入状态栏并有悬停细分，事件报停立即减掉，新会话开始干会重读',async()=>{
   const rows=[{...fixture.rows[2],sessionId:'w1',report:undefined}],sessions=[{id:'home',title:'Bot · Home',paneKey:'pane-home'},{id:'topic',title:'Bot · 主题',paneKey:'pane-topic'}]
   let loads=0
@@ -512,7 +534,7 @@ test('主会话和 worker 都停在提示符时，仍在跑的后台子代理是
   const now=Date.now()
   const row={...fixture.rows[2],sessionId:'work',owner:'home',subagents:[{id:'child',type:'',title:'审查',model:'',depth:1,startedAt:now,status:'working' as const}]}
   const sessions=[{id:'home',title:'Home',paneKey:'p'}]
-  const main=createWorker({load:async()=>({rows:[row],sessions,observedAt:now,warnings:[]}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
+  const main=createWorker({load:async()=>({rows:[row],sessions,observedAt:now,warnings:[]}),open:async()=>'terminal',openPanel:async()=>{}},{files:[],burstMs:0})
   const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
   const bar=()=>host.callsOf('statusBar.update').at(-1) as {text:string}|undefined
   try{

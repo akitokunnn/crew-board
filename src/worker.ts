@@ -21,10 +21,10 @@ export function barText(main:number,working:number,stuck:number,mark:string,lang
   const total=workingTotal(main,working)
   return `${total}${mark} ${t('在干',lang)}${stuck?` · ${stuck}${mark} ${t('卡住',lang)}`:''}`
 }
-export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;saveMs?:number;recheckMs?:number}
+export type WorkerOptions={home?:string;files?:string[];watchMs?:number;debounceMs?:number;fallbackMs?:number;localMs?:number;burstMs?:number;activityMs?:number;saveMs?:number;recheckMs?:number}
 
 export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOptions={}){
-  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,saveMs=5*60000,recheckMs=10000}=options
+  const {files=orcaDataFiles(),watchMs=1000,debounceMs=500,fallbackMs=3*60000,localMs=30000,burstMs=1000,activityMs=5000,saveMs=5*60000,recheckMs=10000}=options
   let sessions:ReturnType<typeof watchSessions>|undefined
   const timers=new Set<ReturnType<typeof setTimeout>>();let stopped=false
   const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn()},ms);t.unref?.();timers.add(t);return t}
@@ -79,6 +79,15 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const text=ready?barText(main,c.working,c.stuck,error||partial?'*':'',lang):`— ${tr('在干')}`
         const tooltip=(ready?tr('{} 个主会话在跑，派出去 {} 个').replace('{}',String(main)).replace('{}',String(c.working))+tr('；'):'')+(error?tr('读取失败，* 为上次数据'):behind?tr('* {} 现在没读到，未计入').replace('{}',behind):partial?tr('* 部分来源受限'):snapshot.fromCache?tr('缓存，正在刷新'):tr('点击打开 Crew'))+tr('；在干不含空闲和等待；普通活动 15 分钟、外派长命令及 Claude/Gemini 3 小时无动静')
         const barSig=JSON.stringify({text,tooltip});if(barSig!==bar){await orca.host.call('statusBar.update',{id:'working',text,tone:'accent',tooltip});bar=barSig}
+      }
+      // agent 每动一下就来一个事件，一次推送是整份看板：状态变了立刻推，扎堆时每 burstMs 最多一次；没变的攒 activityMs。
+      let nudge:{timer:ReturnType<typeof setTimeout>;due:number}|undefined,nudged=0
+      const publishEvent=async(changed:boolean):Promise<void>=>{
+        const now=Date.now(),due=changed?nudged+burstMs:now+activityMs
+        if(nudge&&nudge.due<=due)return
+        if(nudge){clearTimeout(nudge.timer);timers.delete(nudge.timer);nudge=undefined}
+        if(due<=now){nudged=now;return publish(snapshot.error)}
+        nudge={due,timer:later(()=>{nudge=undefined;if(changed)nudged=Date.now();void publish(snapshot.error)},due-now)}
       }
       // 缓存只供首屏：状态/行变化立即写，只有 tokens、进度或配对主机的读取时刻变化时最多每 saveMs 写一次。
       const notes=(r:SourceResult)=>({warnings:r.warnings,limits:r.limits,behind:r.behind,seen:r.seen})
@@ -256,7 +265,9 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
           const session=known.find(s=>!s.host&&((e.paneKey&&s.paneKey===e.paneKey)||(e.sessionId&&s.id===e.sessionId)))
           if(session){
             snapshot={...snapshot,sessions:setSessions(known,0)}
-            await publish(snapshot.error)
+            const next=known.find(s=>!s.host&&s.id===session.id)
+            // 刚读到的会话没写状态，就是在干。
+            await publishEvent((next?.status??'working')!==(session.status??'working'))
           }
           else if(state!=='done')plan()
           return
@@ -264,7 +275,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         const status=activeStatus(state,false,row.status==='waiting-coordinator'&&state==='done')
         raw=raw.map(r=>r===row?{...r,status,activityAt:undefined,at:e.receivedAt,since:e.receivedAt}:r)
         overrides.set(row.id,{status,at:e.receivedAt})
-        await publish(snapshot.error)
+        await publishEvent(status!==row.status)
       })
       void restored.then(()=>{if(stopped)return;if(snapshot.updatedAt!==null)void publish();later(()=>void tick(),50);void watch()})
     },
