@@ -131,7 +131,8 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
         changes.clear()
         try{
           const before=raw
-          const base=before.filter(r=>!r.host&&!r.group&&!r.id.startsWith('dispatch:')&&!r.id.startsWith('subagent:')).map(r=>({...r,subagents:undefined}))
+          // 活动时间是上次读 Orca 时的，不能拿现在的时间去比，不然没卡的也会判成卡住。
+          const base=before.filter(r=>!r.host&&!r.group&&!r.id.startsWith('dispatch:')&&!r.id.startsWith('subagent:')).map(r=>({...r,activityAt:undefined,subagents:undefined}))
           const rows=await source.localRows(orca,base,hints)
           if(stopped)return
           if(before!==raw){for(const path of hints)changes.add(path);return}

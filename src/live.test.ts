@@ -94,3 +94,21 @@ test('详情补到后面板自动更新，不再跑一轮列表',async()=>{
     assert.deepEqual(loads,[true,false])
   }finally{await w.deactivate()}
 })
+test('只重读本机会话时，不拿旧的活动时间判卡住；已判卡住的保持',async()=>{
+  if(process.platform!=='win32'&&process.platform!=='darwin')return
+  const {mkdir,mkdtemp,rm,writeFile}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os')
+  const home=await mkdtemp(join(tmpdir(),'crew-stale-')),dir=join(home,'.codex','sessions');await mkdir(dir,{recursive:true})
+  // 读 Orca 时刚安静了 14 分钟，两分钟后才来子代理事件。
+  const now=Date.now(),row={...fixture.rows[2],report:undefined,progressAt:now-16*60000,activityAt:now-16*60000,at:now-16*60000}
+  const main=createWorker({load:async()=>({rows:[{...row,id:'busy'},{...row,id:'quiet',progressAt:now-40*60000,activityAt:now-40*60000}],warnings:[],observedAt:now-2*60000}),open:async()=>'terminal',openPanel:async()=>{},
+    localRows:async(_o,rows)=>[...rows,{...fixture.rows[2],id:'new'}]},{home,files:[],localMs:60000})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const status=async()=>Object.fromEntries((await w.request('board.get')).rows.map(r=>[r.id,r.status]))
+  try{
+    for(let i=0;i<100&&!(await status()).busy;i++)await new Promise(r=>setTimeout(r,10))
+    assert.deepEqual(await status(),{busy:'working',quiet:'stuck'})
+    await writeFile(join(dir,'rollout-example.jsonl'),'{}\n')
+    for(let i=0;i<100&&!(await status()).new;i++)await new Promise(r=>setTimeout(r,20))
+    assert.deepEqual(await status(),{busy:'working',quiet:'stuck',new:'working'})
+  }finally{await w.deactivate();await rm(home,{recursive:true,force:true})}
+})
