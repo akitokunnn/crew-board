@@ -79,7 +79,7 @@ test('长完成标题独占标题行，报告移到 tokens 行并保留独立点
   const title='Windows 多模态：第一波独立评审（C1/N1/R0）',row={...fixture.rows[4],title}
   const host=mockHost({requests:{'board.get':()=>({updatedAt:Date.now(),rows:[row]}),'board.report':()=>({subject:row.report?.subject,body:row.report?.body})}}),view=await mount(panel,{host,locale:"zh-CN"})
   await view.toggle({type:'Collapsible'})
-  assert.ok(view.find({text:'Windows 多模态：第一波独立评审（C1/…'}));assert.ok(view.find({type:'Button',text:'报告'}));assert.ok(panel.rowTooltip(row).includes(title))
+  assert.ok(view.find({text:'Windows 多模态：第一波独立…'}));assert.ok(view.find({type:'Button',text:'报告'}));assert.ok(panel.rowTooltip(row).includes(title))
   await view.press({type:'Button',text:'报告'});assert.ok(view.find({text:'这里是测试报告正文。'}))
   const {tokens:_,...withoutTokens}=row;await view.post('board.changed',{updatedAt:Date.now()+1,rows:[withoutTokens]});assert.ok(view.find({type:'Button',text:'报告'}));assert.equal(view.find({text:'123.5k tokens'}),null)
   assert.deepEqual(view.errors,[]);await view.unmount()
@@ -212,14 +212,46 @@ test('机器 → bot → 聊天三级：同一个 bot 的聊天收在一起，�
     assert.ok(!pico()!.text.includes('等你回复'),'展开时由聊天自己写')
     assert.ok(pico()!.text.includes('▾')&&!pico()!.text.includes('个聊天'))
     await view.press(pico()!)
-    assert.ok(pico()!.text.includes('▸')&&pico()!.text.includes('2 个聊天'),'收起的标题写明里面有几个聊天')
+    assert.ok(pico()!.text.includes('▸')&&!pico()!.text.includes('个聊天'),'有人在等你就不写藏了几个聊天')
     const home=view.findAll({type:'ListItem'}).filter(e=>e.text.includes('Home')).at(-1)!
     assert.ok(!/[▾▸]/.test(home.text),'没有内容可展开的聊天不画箭头')
     for(const text of ['活 a','活 c','活 e','迁移'])assert.equal(view.find({text}),null,text)
     assert.ok(view.find({text:'活 b'}),'别的 bot 不受影响')
     assert.ok(pico()!.text.includes('等你回复'),'收起后仍看得到有聊天在等你')
     assert.deepEqual(view.persisted.plugin['board.collapsed'],['bot:env|Pico'])
+    await view.press(groupBox(view,'Atlas')!);assert.ok(groupBox(view,'Atlas','▸','3 个聊天'),'收起的标题写明里面有几个聊天')
     assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('有人等你、有人卡住写在「进行中」右边；聊天和 War Room 收起后也看得到，离线机器上次看到的不算',async()=>{
+  const now=Date.now(),{progress:_p,...base}=fixture.rows[2],work=(id:string,owner:string,extra:object={})=>({...base,id,title:`活 ${id}`,bot:'Pico',owner,chat:`Pico · ${owner}`,...extra})
+  const sub={id:'s',title:'核对',model:'',type:'',startedAt:now-60000,depth:1,status:'waiting-person' as const},war={id:'w',name:'第一批'}
+  const lead={...base,id:'lead',title:'领头会话',bot:'Pico',chat:'Pico · 主轴',war,lead:true,group:true},gone={status:'last-seen' as const,seen:'waiting-person' as const,host:'env'}
+  const rows=[work('a','迁移',{status:'waiting-person'}),work('b','清理',{subagents:[sub]}),work('c','检查',{status:'stuck'}),lead,work('d','主轴',{war}),work('e','远程',gone)]
+  const sessions=[{id:'主轴',title:'Pico · 主轴',bot:'Pico',status:'waiting-person' as const},{id:'远程',title:'Pico · 远程',bot:'Pico',host:'env',status:'last-seen' as const}]
+  const data={updatedAt:now,rows,sessions,host:{mode:'all' as const,names:{env:'Studio'},local:'Laptop'}}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale:'zh-CN'})
+  const badge=(text:string)=>view.findAll({type:'Badge'}).some(b=>b.text===text)
+  try{
+    assert.ok(badge('3 等你回复'));assert.ok(badge('1 卡住'))
+    assert.ok(groupBox(view,'War Room','等你回复'));assert.ok(view.find({text:'领头：主轴 · 等你回复'}))
+    for(const [title,label] of [['迁移','等你回复'],['清理','等你回复'],['检查','卡住']]){
+      if(label==='等你回复')assert.ok(!groupBox(view,title)!.text.includes(label),'展开时由任务自己写')
+      await view.press(groupBox(view,title)!)
+      assert.ok(groupBox(view,title,'▸',label),title);assert.ok(!groupBox(view,title)!.text.includes('1 条'),'有要紧的就不写藏了几条')
+    }
+    await view.press(groupBox(view,'Studio')!);assert.ok(!groupBox(view,'Studio')!.text.includes('等你回复'))
+    await view.post('board.changed',{...data,updatedAt:now+1,rows:[work('f','迁移')],sessions:[]})
+    assert.ok(!view.findAll({type:'Badge'}).some(b=>/等你回复|卡住/.test(b.text)),'没有就什么都不写')
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+test('英文只有一个时用单数',async()=>{
+  const now=Date.now(),row={...fixture.rows[2],owner:'topic',bot:'Pico',chat:'Pico · Topic'}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({updatedAt:now,rows:[row],sessions:[]})}}),locale:'en-US'})
+  try{
+    await view.press(groupBox(view,'Topic')!);assert.ok(groupBox(view,'Topic','1 task')&&!groupBox(view,'Topic','1 tasks'))
+    await view.press(groupBox(view,'Pico')!);assert.ok(groupBox(view,'Pico','1 chat')&&!groupBox(view,'Pico','1 chats'))
   }finally{await view.unmount()}
 })
 test('English lane headings',async()=>{

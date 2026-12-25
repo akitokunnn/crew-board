@@ -88,11 +88,11 @@ async function openReport(row:BoardRow){
   }catch(e){say(message(e))}
 }
 function compactTitle(title:string) {
-  // 官方 Button 没有 truncate 属性；独占标题行后仍为 300px 窄栏保留省略号宽度。
+  // 官方 Button 没有 truncate 属性；按 300px 窄栏里「机器 → bot → 聊天」最深一级的宽度截断，全名在悬停里。
   const width=(ch:string)=>ch.codePointAt(0)!>255||/[WM@#]/.test(ch)?2:1
-  if([...title].reduce((n,ch)=>n+width(ch),0)<=38)return title
+  if([...title].reduce((n,ch)=>n+width(ch),0)<=30)return title
   let units=0,result=''
-  for(const ch of title){units+=width(ch);if(units>36)break;result+=ch}
+  for(const ch of title){units+=width(ch);if(units>28)break;result+=ch}
   return result+'…'
 }
 export function elapsed(start:number,end:number){
@@ -147,9 +147,10 @@ function TaskRow({row}:{row:BoardRow}){
     {read(chosen)===rowKey(row)&&read(reportDetail)&&<Box border radius="md" padding="sm" gap="xs"><Row justify="between"><Heading level={3}>{tr('报告')}</Heading><Button variant="ghost" size="xs" onPress={()=>set(chosen,null)}>{tr('关闭')}</Button></Row>{read(reportDetail)?.subject&&<Text weight="semibold">{read(reportDetail)?.subject}</Text>}{read(reportDetail)?.body&&<Text>{read(reportDetail)?.body}</Text>}{read(reportDetail)?.path&&<Text muted size="xs">{tr('报告文件：')}{read(reportDetail)?.path}</Text>}</Box>}
   </Box>
 }
+const amount=(key:Parameters<typeof tr>[0],n:number)=>{const text=tr(key).replace('{}',String(n));return n===1?text.replace(/s$/,''):text}
 export function warSummary(group:WarGroup){
   const members=group.rows.filter(r=>!r.lead),{working,stuck}=counts(group.rows)
-  return [tr('{} 个 agent').replace('{}',String(members.length)),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
+  return [amount('{} 个 agent',members.length),working&&`${tr('在干')} ${working}`,stuck&&`${tr('卡住')} ${stuck}`].filter(Boolean).join(' · ')
 }
 // 已完成里的 war：全部 agent 列在一起（领头在前），不再出现在普通列表里。
 function WarRoom({group}:{group:WarGroup}){
@@ -190,7 +191,8 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
       groupOf(m,k,()=>({key:k,...header(row.chat,bot,session),rows:[]})).rows.push(row)
     }else m.loose.push(row)
   }
-  for(const g of groups.values())if(g.war&&g.rows[0]?.lead)delete g.lead
+  // 领头自己有一行时不重复写；它在等你时要留着，那一行不判状态。
+  for(const g of groups.values())if(g.war&&g.rows[0]?.lead&&g.lead?.status!=='waiting-person')delete g.lead
   for(const [k,s] of [...live].sort((a,b)=>a[1].title.localeCompare(b[1].title))){
     if(!groups.has(k)&&!leads.has(k)){
       if(!showStandalone||s.status==='idle')continue
@@ -205,21 +207,27 @@ export function machines(active:BoardRow[],sessions:MainSession[],showStandalone
 }
 const toggleCollapsed=(key:string,open:boolean)=>{say('');set(collapsed,[...read(collapsed).filter(k=>k!==key),...open?[key]:[]].slice(-100))}
 // 三级标题同一个样子：箭头在最前面。收起时标题变淡并写明里面藏了多少；没有内容可展开的不画箭头，只留位置对齐。
+// 有人等你或卡住时不写藏了多少；窄到放不下时徽标换到下一行，标题至少留 80px。
 function Header({title,note,open,hidden,main,working,stuck,waiting}:{title:string;note?:string;open?:boolean;hidden:string;main:number;working:number;stuck:number;waiting:boolean}){
-  return <Row align="center" gap="xs">
-    <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
-    <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
+  return <Box direction="row" wrap justify="end" gap="xs">
+    <Box direction="row" grow width={80} gap="xs">
+      <Box width={14} shrink={false} align="center"><Text size="md" weight="semibold">{open===undefined?'':open?'▾':'▸'}</Text></Box>
+      <Box grow minWidth={0}><Text size="sm" weight="semibold" muted={open===false} truncate>{title}</Text></Box>
+    </Box>
     <Box direction="row" shrink={false} align="center" gap="xs">
-      {open===false&&<Text muted size="xs">{hidden}</Text>}
+      {open===false&&!waiting&&!stuck&&<Text muted size="xs">{hidden}</Text>}
       {note&&<Text muted size="xs">{note}</Text>}
       {waiting&&<Badge tone="warning">{tr('等你回复')}</Badge>}
       {(working>0||main>0)&&<Badge tone="success">{workingTotal(main,working)} {tr('在干')}</Badge>}
       {stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}
     </Box>
-  </Row>
+  </Box>
 }
-const hiddenRows=(n:number)=>tr('{} 条').replace('{}',String(n))
-const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?tr('{} 个聊天').replace('{}',String(n)):hiddenRows(lanes.flatMap(laneRows).length)}
+const hiddenRows=(n:number)=>amount('{} 条',n)
+const hiddenChats=(lanes:Lane[])=>{const n=lanes.reduce((n,l)=>n+l.groups.length,0);return n?amount('{} 个聊天',n):hiddenRows(lanes.flatMap(laneRows).length)}
+// 和 counts 同一口径：派出去的活和子代理。离线机器上「上次看到」的不算。
+const asking=(rows:BoardRow[])=>rows.flatMap(r=>[...(r.group?[]:[r]),...(r.subagents??[])]).filter(r=>r.status==='waiting-person').length
+const chatAsking=(group:Group)=>group.status==='waiting-person'||group.lead?.status==='waiting-person'
 function GroupView({group}:{group:Group}){
   const open=!read(collapsed).includes(group.key)
   const {working,stuck}=counts(group.rows)
@@ -229,7 +237,7 @@ function GroupView({group}:{group:Group}){
   return <Box border={group.war?'accent':false} radius="md" gap="none">
     <Box background={group.war?'accent':'none'} radius="sm">
       <List><ListItem key={`group:${group.key}`} onPress={group.rows.length?toggle:undefined}>
-        <Header title={group.war?'War Room':group.title} open={group.rows.length?open:undefined} hidden={hiddenRows(group.rows.length)} main={group.running&&!group.war?1:0} working={working} stuck={stuck} waiting={group.status==='waiting-person'}/>
+        <Header title={group.war?'War Room':group.title} open={group.rows.length?open:undefined} hidden={hiddenRows(group.rows.length)} main={group.running&&!group.war?1:0} working={working} stuck={stuck} waiting={chatAsking(group)||!open&&asking(group.rows)>0}/>
       </ListItem></List>
     </Box>
     {group.war&&<Box padding="sm"><Text size="sm" weight="semibold">{group.war.name}</Text>
@@ -242,7 +250,7 @@ function GroupView({group}:{group:Group}){
   </Box>
 }
 const laneRows=(lane:Lane)=>[...lane.groups.flatMap(g=>g.rows),...lane.loose]
-const laneWaiting=(lane:Lane)=>lane.groups.some(g=>g.status==='waiting-person'||g.lead?.status==='waiting-person')||laneRows(lane).some(r=>r.status==='waiting-person')
+const laneWaiting=(lane:Lane)=>lane.groups.some(chatAsking)||asking(laneRows(lane))>0
 function LaneView({lane}:{lane:Lane}){
   const page=read(loosePage)[lane.key]??0,open=!lane.title||!read(collapsed).includes(lane.key)
   // 收起后聊天标题看不见了，有人在等你要写在 bot 上。
@@ -319,7 +327,8 @@ export default function Panel(){
   const matches=(r:BoardRow)=>filter==='*'||r.chatId===filter
   const rows=data.rows.filter(matches)
   const wars=warGroups(rows),activeWars=new Set(wars.filter(g=>g.active).map(g=>g.war.id))
-  const list=machines(rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),data.sessions??[],filter==='*',data.host)
+  const active=rows.filter(r=>r.war?activeWars.has(r.war.id):running(r)),list=machines(active,data.sessions??[],filter==='*',data.host)
+  const waiting=asking(active)+(data.sessions??[]).filter(s=>s.status==='waiting-person'&&(filter==='*'||active.some(r=>r.owner===s.id&&r.host===s.host))).length,{stuck}=counts(active)
   const blank=!list.length&&!data.rows.length
   const loading=read(slowRead),manual=read(refreshing)
   const status=manual?tr('更新中'):data.error?tr('读取失败'):data.fromCache?tr('缓存 · 更新中'):data.enriching?tr('更新中'):data.updatedAt?tr('自动刷新'):tr('读取中')
@@ -339,7 +348,7 @@ export default function Panel(){
     {data.behind?.map(b=>quiet(b)?<Text muted size="xs" key={b.host}>{behindText(b)}</Text>:<Callout tone="warning" icon="warning" key={b.host}><Text size="xs">{behindText(b)}</Text></Callout>)}
     {data.warnings?.map(w=><Callout tone="warning" icon="warning" key={w}><Text size="xs">{w}</Text></Callout>)}
     {read(actionNote)&&<Text muted size="xs">{read(actionNote)}</Text>}
-    <Stack gap="xs"><Heading level={3}>{tr('进行中')}</Heading>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m} behind={data.behind?.find(b=>b.host===m.key)}/>)}</Stack>:loading&&blank?<Skeleton lines={2} label={tr('正在读取任务…')}/>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
+    <Stack gap="xs"><Row justify="between" wrap><Heading level={3}>{tr('进行中')}</Heading><Row gap="xs">{waiting>0&&<Badge tone="warning">{waiting} {tr('等你回复')}</Badge>}{stuck>0&&<Badge tone="danger">{stuck} {tr('卡住')}</Badge>}</Row></Row>{list.length?<Stack gap="sm">{list.map(m=><MachineView key={m.key} machine={m} behind={data.behind?.find(b=>b.host===m.key)}/>)}</Stack>:loading&&blank?<Skeleton lines={2} label={tr('正在读取任务…')}/>:<Text muted size="sm">{(data.updatedAt===null||data.enriching&&!data.rows.length)&&!data.error?tr('正在读取任务…'):tr('现在没有在跑的子代理或派活。')}</Text>}</Stack>
     <Separator/>
     <Completed rows={rows} archive={archive.filter(matches)} limits={data.limits}/>
   </Stack>
