@@ -187,14 +187,16 @@ function readerOf(state:{now:number;works:any[];inbox?:any;detail?:any;calls:str
 }
 const fakeOrca=()=>{const values=new Map<string,any>();return {storage:{get:async(k:string)=>values.get(k)??null,set:async(k:string,v:any)=>{values.set(k,v)}},host:{call:async()=>({workspaces:[]})}} as unknown as OrcaWorkerApi}
 // 实机：配对期间 bot list 报过主机不可达，列表缓存 10 分钟还会持久化，主机恢复后警告一直不消；手动刷新也不重读。
-test('bot 列表：有主机不可达时警告写出主机名并每轮重读，恢复后下一轮警告消失；手动刷新不用缓存',async()=>{
+test('bot 列表：有主机不可达时给出主机名并每轮重读，恢复后下一轮消失；已知掉线的主机不为它重读；手动刷新不用缓存',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[]},read=readerOf(state)
   let unreachable:{name:string}[]=[{name:'test-node'}]
   const reader=(async(...args:string[])=>args.join(' ')==='bot list'?(state.calls.push(args),{bots:[{id:'b',name:'Bot'}],unreachable}):read(...args)) as typeof cli
   const source=createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}),orca=fakeOrca(),bots=()=>state.calls.filter(a=>a.join(' ')==='bot list').length
-  assert.deepEqual((await source.load(orca)).warnings,['1 个 bot 主机不可达，其数据未计入：test-node'])
+  assert.deepEqual((await source.load(orca)).unreachable,['test-node'])
+  await source.load(orca,undefined,{core:false,offline:['test-node']})
+  assert.equal(bots(),1,'已单独提示连不上的主机，不为它每轮完整重读')
   unreachable=[]
-  assert.deepEqual((await source.load(orca,undefined,{core:false})).warnings,[],'只补本机会话的一轮也要重读')
+  assert.deepEqual((await source.load(orca,undefined,{core:false})).unreachable,[],'只补本机会话的一轮也要重读')
   assert.equal(bots(),2)
   await source.load(orca);await source.load(orca,undefined,{core:false})
   assert.equal(bots(),2,'都可达时照旧用缓存')
@@ -224,11 +226,26 @@ test('完成超过 100 条但都在 24 小时外时不提示截断',async()=>{
   const now=Date.now(),old=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'旧',agent:'codex',state:'completed',startedAt:now-3*DAY-i}))
   const state={now:now-2*DAY,calls:[] as string[][],works:old}
   const result=await createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.deepEqual(result.warnings,[])
+  assert.deepEqual(result.limits,[])
   const recent=Array.from({length:130},(_,i)=>({id:`w${i}`,dispatchId:`ctx_${i}`,title:'新',agent:'codex',state:'completed',startedAt:now-60000-i}))
   const warned=await createSource(readerOf({now,calls:[],works:recent}),()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
-  assert.ok(warned.warnings.some(w=>w.includes('最多检查')))
+  assert.ok(warned.limits?.some(w=>w.includes('最多检查')));assert.deepEqual(warned.warnings,[])
 })
+test('数量上限分开放：完成任务和报告关联的只影响已完成，Agent 列表受限影响进行中判断，仍是警告',async()=>{
+  const now=Date.now(),read=readerOf({now,calls:[],works:[]})
+  const reader=(async(...args:string[])=>args[1]==='item'?{items:[{number:1,title:'事项',links:[],updatedAt:now}],nextCursor:'x'}:args.join(' ')==='agent list'?{agents:[],truncated:true}:read(...args)) as typeof cli
+  const result=await createSource(reader,()=>now,{load:async(_n,_w,rows)=>rows}).load(fakeOrca())
+  assert.deepEqual(result.limits,['Bot 历史报告关联限最新 100 条'])
+  assert.deepEqual(result.warnings,['Agent 列表受限，未返回的活动按未知处理'])
+})
+test('只有已完成的数量上限时，状态栏不带 *',async()=>{
+  const main=createWorker({load:async()=>({rows:[fixture.rows[2]],warnings:[],limits:['Bot 完成任务最多检查最新 100 条'],observedAt:Date.now()}),open:async()=>'terminal',openPanel:async()=>{}},{files:[]})
+  const host=mockHost({results:{'statusBar.update':{ok:true}}}),worker=await mountWorker({default:main.activate,deactivate:main.deactivate},{host})
+  try{
+    for(let i=0;i<100&&(await worker.request('board.get')).updatedAt===null;i++)await new Promise(r=>setTimeout(r,10))
+    assert.equal((host.callsOf('statusBar.update').at(-1) as {text:string}).text,'1 在干')
+    assert.deepEqual((await worker.request('board.get')).limits,['Bot 完成任务最多检查最新 100 条'])
+  }finally{await worker.deactivate()}})
 test('core=false 只重读本机会话，不跑 Orca CLI',async()=>{
   const now=Date.now(),state={now,calls:[] as string[][],works:[{id:'w',dispatchId:'ctx_a',title:'在干',agent:'codex',state:'working',startedAt:now-1000}]}
   let localLoads=0;const source=createSource(readerOf(state),()=>now,{load:async(_n,_w,rows)=>{localLoads++;return rows.map(r=>({...r,tokens:localLoads}))}})

@@ -411,3 +411,29 @@ test('全部主机但没有配对服务器：不多出一行机器标题',async(
     try{assert.equal(JSON.stringify(view.tree()).includes('Laptop'),shown)}finally{await view.unmount()}
   }
 })
+
+test('连不上的机器：一条提示写明哪台、多久前的数据；它的行写上次看到，不算在干',async()=>{
+  const now=Date.now(),names={env:'Studio'},old={...fixture.rows[2],id:'old',title:'远程任务',host:'env',status:'last-seen' as const,seen:'working' as const,subagents:[{id:'s',title:'审查',type:'',model:'',status:'last-seen' as const,startedAt:now-60000,depth:1}]}
+  const data={updatedAt:now,host:{mode:'all' as const,local:'Laptop',names},rows:[old],warnings:[],behind:[{host:'env',name:'Studio',at:now-12*60000,offline:true}]}
+  const view=await mount(panel,{host:mockHost({requests:{'board.get':()=>data}}),locale:'zh-CN'})
+  assert.equal(view.findAll({type:'Callout'}).length,1)
+  assert.ok(view.find({text:'Studio 连不上，显示的是 12分前的数据，恢复后自动更新'}))
+  assert.ok(groupBox(view,'Studio','12分前的数据'));assert.equal(groupBox(view,'Studio','在干'),null)
+  assert.ok(panel.metadata(old).endsWith('上次看到：在干 · gpt-6.2-sol · high'));assert.ok(view.find({text:'○ 审查 · 状态未知'}))
+  await view.post('board.changed',{...data,updatedAt:now+1,behind:[{host:'env',name:'Studio',at:now-12*60000,offline:false}]})
+  assert.equal(view.findAll({type:'Callout'}).length,0,'只是还没读完，不当警告')
+  assert.ok(view.find({text:'Studio 读取较慢，先显示 12分前的数据'}))
+  await view.post('board.changed',{...data,updatedAt:now+1,rows:[],behind:[{host:'env',name:'Studio',at:now-4*86400000,offline:true}]})
+  assert.ok(view.find({text:'Studio 已离线 4天，恢复后自动更新'}));assert.equal(view.findAll({type:'Callout'}).length,0,'离线很久只留一行灰字')
+  await view.post('board.changed',{...data,updatedAt:now+2,rows:[],behind:[{host:'env',name:'Studio',offline:true}]})
+  assert.ok(view.find({text:'Studio 连不上，还没有读到过它的数据，恢复后自动更新'}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
+test('已完成的数量上限：只在展开后写一行灰字，不占顶部警告',async()=>{
+  const limit='Bot 完成任务最多检查最新 100 条',view=await mount(panel,{host:mockHost({requests:{'board.get':()=>({...fixture,limits:[limit]})}}),locale:'zh-CN'})
+  const open=()=>!!view.find({label:'完成时间'})
+  if(open())await view.toggle({type:'Collapsible'})
+  assert.equal(view.find({text:limit}),null);assert.equal(view.findAll({type:'Callout'}).length,0)
+  await view.toggle({type:'Collapsible'});assert.ok(view.find({text:limit}))
+  assert.deepEqual(view.errors,[]);await view.unmount()
+})
