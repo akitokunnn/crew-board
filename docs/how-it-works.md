@@ -107,7 +107,7 @@ Crew runs as a `trusted-worker` plugin because it reads local data that sandboxe
 | --- | --- |
 | `workspace:read`, `agent:read` | List workspaces and agent activity |
 | `workspace:write` | Open a workspace, focus a terminal or open a report file, only when you click |
-| `storage:own` | Keep snapshots, history summaries and read positions. The panel loads history separately when expanded |
+| `storage:own` | Keep snapshots, history summaries, read positions and Orca details. The last two can be read again, so together they use at most 3 MiB and are dropped first when the store is full; snapshots and history stay. The panel loads history separately when expanded |
 
 Crew has no telemetry and makes no network requests of its own. It never runs dispatch commands, never edits your files and never changes Crew-Workflow's skills.
 

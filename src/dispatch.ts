@@ -19,7 +19,6 @@ type LogState={completed:boolean;failed?:boolean;tokens?:number;progress?:string
 type CustomExec={key:string;runs:Invocation[];foreground:boolean;at:number}
 type Transcript=Cursor&{cwd?:string;calls:Map<string,Run[]>;sessionId:string;provider:Provider;usage:Parsed;custom:Map<string,CustomExec>;executed:Map<string,number>}
 const MAX_LOG=64*1024*1024
-const SCANS=4
 const absolute=(p:string|undefined,cwd?:string)=>{
   if(!p)return
   // Git Bash 的 /c/foo 与 Windows C:/foo 是同一个实际路径。
@@ -315,12 +314,9 @@ export function createDispatchReader(home=homedir(),saveMs=5*60000,listProcesses
   return {async load(now:number,workspaces:{id:string;path?:string;name?:string}[],orcaRows:BoardRow[]=[],store?:CacheStore,hints?:string[]):Promise<BoardRow[]>{
     await restore(store)
     const seen=new Set<string>(),runs:Run[]=[]
-    const files=await catalog.recent(now,hints),states:(Transcript|undefined)[]=[];let next=0
-    // 几份会话同时读，一份在等磁盘时另一份在解析；结果仍按目录顺序合并。
-    await Promise.all(Array.from({length:SCANS},async()=>{
-      while(next<files.length){const i=next++,{path,provider,stat:s}=files[i];seen.add(path);states[i]=await scanTranscript(path,provider,now,transcripts.get(path),s).catch(()=>undefined/* 本机记录被删除/轮替 */)}
-    }))
-    files.forEach(({path},i)=>{const state=states[i];if(state){transcripts.set(path,state);for(const list of state.calls.values())runs.push(...list.filter(r=>now-r.startedAt<DAY))}})
+    for(const {path,provider,stat:s} of await catalog.recent(now,hints)){
+      try{seen.add(path);const state=await scanTranscript(path,provider,now,transcripts.get(path),s);transcripts.set(path,state);for(const list of state.calls.values())runs.push(...list.filter(r=>now-r.startedAt<DAY))}catch{/* 本机记录被删除/轮替 */}
+    }
     for(const path of transcripts.keys())if(!seen.has(path))transcripts.delete(path)
     const unique=new Map<string,Run>(),latest=new Map<string,Run>(),key=(path:string)=>process.platform==='win32'?path.toLowerCase():path
     for(const r of runs){const old=unique.get(r.identity);if(!old||old.completedAt===undefined&&r.completedAt!==undefined)unique.set(r.identity,r)}
