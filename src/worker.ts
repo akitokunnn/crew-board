@@ -44,7 +44,7 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       let saved={structure:'',full:'',at:0}
       // 官方状态事件比上一次 Orca 读取新时覆盖其状态，直到下一次读取更新。
       const overrides=new Map<string,{status:Status;at:number}>()
-      // 对不上派活行的事件按终端和会话记着：它可能是还没读到的新派活，读到后要用上。
+      // 事件也按终端和会话记着：它可能属于还没读到的新派活，或正在读的那一轮已换成同一会话的续派，读到后要用上。
       const sessionEvents=new Map<string,{state:string|undefined;at:number}>()
       const eventOf=(...keys:(string|undefined)[])=>keys.flatMap(k=>k&&sessionEvents.get(k)||[]).sort((a,b)=>b.at-a.at)[0]
       // 包括没显示的空闲会话，它一开始干就能马上列出来。
@@ -236,10 +236,10 @@ export function createWorker(source:Source&Partial<HostsSource>,options:WorkerOp
       orca.events.on('agent.status.changed',async e=>{
         const state=ownState(e.state,e.mainAgent?.state)
         const row=raw.find(r=>!r.host&&r.status!=='done'&&((e.terminalId&&r.terminalId===e.terminalId)||(e.sessionId&&r.sessionId===e.sessionId)||(e.paneKey&&r.paneKey===e.paneKey)))
+        if(viewKey()&&viewKey()!=='all')return
+        for(const key of [e.paneKey,e.sessionId])if(key)sessionEvents.set(key,{state,at:e.receivedAt})
         if(!row){
           // 不是已知派活：主会话停下时只保留仍有派活的组；没见过的会话开始干，要重读才知道是不是 worker。
-          if(viewKey()&&viewKey()!=='all')return
-          for(const key of [e.paneKey,e.sessionId])if(key)sessionEvents.set(key,{state,at:e.receivedAt})
           const session=known.find(s=>!s.host&&((e.paneKey&&s.paneKey===e.paneKey)||(e.sessionId&&s.id===e.sessionId)))
           if(session){
             snapshot={...snapshot,sessions:setSessions(known,0)}

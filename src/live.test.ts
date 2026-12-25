@@ -299,3 +299,18 @@ test('事项已关、又被标成空闲的派活，只要在等你或等协调 A
     assert.deepEqual([rows.map(r=>[r.id,r.status]),sessions],[[['you','waiting-person'],['coordinator','waiting-coordinator']],[]])
   }
 })
+test('读列表的途中，旧派活的会话来了等待事件，读完换成同一会话的续派后仍在等；已结算的不受影响',async()=>{
+  const now=Date.now(),row=(id:string,more={})=>({...fixture.rows[2],report:undefined,id,sessionId:'s',paneKey:'p-s',startedAt:now-60000,progressAt:now-60000,activityAt:undefined,...more})
+  let rows=[row('d1')],release:()=>void=()=>{},gate:Promise<void>=Promise.resolve()
+  const main=createWorker({load:async()=>{const observedAt=Date.now(),read=rows;await gate;return {rows:read,sessions:[],warnings:[],observedAt}},open:async()=>'terminal',openPanel:async()=>{}},{files:[],localMs:60000,recheckMs:60000})
+  const w=await mountWorker({default:main.activate,deactivate:main.deactivate},{host:mockHost({results:{'statusBar.update':{ok:true}}})})
+  const board=async()=>(await w.request('board.get')).rows.map(r=>[r.id,r.status])
+  try{
+    await w.request('board.refresh');assert.deepEqual(await board(),[['d1','working']])
+    gate=new Promise(r=>{release=r});rows=[row('d2'),row('d1',{status:'done',completedAt:now})]
+    const refreshed=w.request('board.refresh');await new Promise(r=>setTimeout(r,20))
+    await w.emit('agent.status.changed',{workspaceId:null,paneKey:'p-s',sessionId:'s',state:'waiting',receivedAt:Date.now()+5})
+    assert.deepEqual(await board(),[['d1','waiting-person']])
+    release();await refreshed;assert.deepEqual(await board(),[['d2','waiting-person'],['d1','done']])
+  }finally{release();await w.deactivate()}
+})
